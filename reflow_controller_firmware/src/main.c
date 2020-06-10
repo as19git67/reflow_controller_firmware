@@ -36,7 +36,7 @@
 
 #include "spi.h"
 
-#include "lcd.h"
+//#include "lcd.h"
 
 void tmr_init(void);
 
@@ -56,9 +56,9 @@ int main (void)
 	GICR |= 0x40; // Enable INT0
 
 
-	lcd_init(LCD_DISP_ON);    // init lcd and turn on
-	lcd_puts("Hello World\r\n");
-	lcd_puts("Hello World\r\n");
+	//lcd_init(LCD_DISP_ON);    // init lcd and turn on
+	//lcd_puts("Hello World\r\n");
+	//lcd_puts("Hello World\r\n");
 	
 	
 	DDRD |= 1<<7;
@@ -90,8 +90,7 @@ int main (void)
 			}
 		} else
 		{
-			led_
-			counter++;
+			led_counter++;
 		}
 		
 		cli(); // don't allow interrupts
