@@ -34,14 +34,30 @@
 #include <string.h>
 #include <stdio.h>
 
+#include "main.h"
 #include "spi.h"
-
-//#include "lcd.h"
-
-void tmr_init(void);
+#include "lcd.h"
 
 volatile uint8_t timer_cnt;
 
+volatile uint8_t state;
+
+volatile uint8_t selected_profile;
+float current_temp1;
+float current_temp2;
+float target_temp;
+bool heater1_on;
+bool heater2_on;
+bool fan_on;
+
+#include <avr/pgmspace.h>
+const char profile_0[] PROGMEM = "String 0";
+const char profile_1[] PROGMEM = "String 1";
+const char profile_2[] PROGMEM = "String 2";
+
+const char* const profiles[] PROGMEM = { profile_0, profile_1, profile_2 };
+
+#define PROFILE_CNT 3
 
 int main (void)
 {
@@ -56,9 +72,9 @@ int main (void)
 	GICR |= 0x40; // Enable INT0
 
 
-	//lcd_init(LCD_DISP_ON);    // init lcd and turn on
-	//lcd_puts("Hello World\r\n");
-	//lcd_puts("Hello World\r\n");
+	lcd_init(LCD_DISP_ON);
+	
+	init_state();
 	
 	
 	DDRD |= 1<<7;
@@ -69,13 +85,14 @@ int main (void)
 	while(true) {
 		
 		cli();
-		// todo
+		ui_update();
 		sei();
 		
 		if (timer_cnt > 0)
 		{
 			timer_cnt--;
 		}
+
 
 		if (led_counter >= 25) {
 			led_counter = 0;
@@ -122,4 +139,53 @@ void tmr_init(void)
 
 	// switch on timer interrupts
 	TIMSK |= (1<<OCIE0);
+}
+
+void init_state()
+{
+	state = STATE_START;
+	selected_profile = 0;
+	current_temp1 = 0.0;
+	current_temp2 = 0.0;
+	target_temp = 0;
+	heater1_on = false;
+	heater2_on = true;
+	fan_on = false;
+}
+
+void ui_update()
+{
+	switch(state) {
+		case STATE_START:
+		lcd_clrscr();
+		lcd_puts("A.S. REFLOW\r\n");
+		lcd_puts("\r\n");
+		for (uint8_t i = 0; i < PROFILE_CNT; i++) {
+			if (i == selected_profile) {
+				lcd_puts("->");
+			}
+			else
+			{
+				lcd_puts("  ");
+			}
+			lcd_puts_p(profiles[i]);
+			lcd_puts("\r\n");
+		}
+		break;
+		case STATE_PROFILE_SELECTED:
+		lcd_clrscr();
+		break;
+		case STATE_REFLOW_STARTED:
+		lcd_clrscr();
+		break;
+		case STATE_REFLOW_CANCEL_CONFIRMATION:
+		lcd_clrscr();
+		break;
+		case STATE_REFLOW_CANCELED:
+		lcd_clrscr();
+		break;
+		case STATE_REFLOW_FINISHED:
+		lcd_clrscr();
+		break;
+	}
 }
