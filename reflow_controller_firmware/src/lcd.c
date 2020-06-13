@@ -102,7 +102,7 @@ void _lcd_send_data(uint8_t datatype, uint8_t data[], uint16_t size)
 		return;
 	}
 	for (uint16_t i = 0; i<size; i++) {
-		if ( i2c_write_byte(data[i])) {
+		if ( i2c_write_byte(data[i]) < 0) {
 			break;
 		}
 	}

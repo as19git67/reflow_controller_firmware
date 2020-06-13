@@ -37,6 +37,7 @@
 #include "main.h"
 #include "spi.h"
 #include "lcd.h"
+#include "font.h"
 
 volatile uint8_t timer_cnt;
 
@@ -51,11 +52,11 @@ bool heater2_on;
 bool fan_on;
 
 #include <avr/pgmspace.h>
-const char profile_0[] PROGMEM = "String 0";
-const char profile_1[] PROGMEM = "String 1";
-const char profile_2[] PROGMEM = "String 2";
+const char profile_0[] PROGMEM = "Bleifrei";
+const char profile_1[] PROGMEM = "Bleihaltig";
+const char profile_2[] PROGMEM = "Pizza";
 
-const char* const profiles[] PROGMEM = { profile_0, profile_1, profile_2 };
+PGM_P const profiles[] PROGMEM = { profile_0, profile_1, profile_2 };
 
 #define PROFILE_CNT 3
 
@@ -104,6 +105,12 @@ int main (void)
 			{
 				PORTD |= 1<<7;
 				on = true;
+				
+				// todo remove
+				selected_profile++;
+				if (selected_profile >= PROFILE_CNT) {
+					selected_profile = 0;
+				}
 			}
 		} else
 		{
@@ -153,23 +160,38 @@ void init_state()
 	fan_on = false;
 }
 
+volatile uint8_t last_state = -1;
+
 void ui_update()
 {
+	const uint8_t char_per_line = DISPLAY_WIDTH-sizeof(FONT[0]);
+	char tmp[char_per_line+1];
+	char line[char_per_line+1];
+	
 	switch(state) {
 		case STATE_START:
-		lcd_clrscr();
-		lcd_puts("A.S. REFLOW\r\n");
-		lcd_puts("\r\n");
+		if (last_state != state){
+			lcd_clrscr();
+			lcd_puts("A.S. REFLOW");
+			last_state = state;
+		}
+
+		
 		for (uint8_t i = 0; i < PROFILE_CNT; i++) {
+			lcd_gotoxy(0, 2+i);
+			
+			strcpy_P(tmp, (PGM_P)pgm_read_word(&(profiles[i])));
+			 
 			if (i == selected_profile) {
-				lcd_puts("->");
+				sprintf(line, "->%s", tmp);
+				//	lcd_puts("->*");
 			}
 			else
 			{
-				lcd_puts("  ");
+				sprintf(line, "  %s", tmp);
+				//	lcd_puts("  *");
 			}
-			lcd_puts_p(profiles[i]);
-			lcd_puts("\r\n");
+			lcd_puts(line);
 		}
 		break;
 		case STATE_PROFILE_SELECTED:

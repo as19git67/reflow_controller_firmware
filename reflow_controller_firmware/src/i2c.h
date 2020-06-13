@@ -11,7 +11,7 @@
 
 #define I2C_FREQUENCY			100000UL
 //#define I2C_TIMEOUT				(F_CPU / I2C_FREQUENCY)
-#define I2C_TIMEOUT				I2C_FREQUENCY
+#define I2C_TIMEOUT				100
 #include <stdio.h>
 #include <avr/io.h>
 
