@@ -41,7 +41,6 @@
 #include "font.h"
 
 volatile uint8_t timer_cnt;
-volatile uint8_t rotary_wait = 0;
 
 
 volatile uint8_t state;
@@ -54,23 +53,32 @@ bool heater1_on;
 bool heater2_on;
 bool fan_on;
 
-
-const char profile_0[] PROGMEM = "Bleifrei";
-const char profile_1[] PROGMEM = "Bleihaltig";
-const char profile_2[] PROGMEM = "Pizza";
-const char profile_3[] PROGMEM = "Baguette";
-const char profile_4[] PROGMEM = "Toast";
-
-PGM_P const profiles[] PROGMEM = { profile_0, profile_1, profile_2, profile_3, profile_4 };
-
 #define PROFILE_CNT 5
 
+const char profile_name_0[] PROGMEM = "Bleifrei";
+const char profile_name_1[] PROGMEM = "Bleihaltig";
+const char profile_name_2[] PROGMEM = "Pizza";
+const char profile_name_3[] PROGMEM = "Baguette";
+const char profile_name_4[] PROGMEM = "Toast";
 
-volatile bool last_val_a = true;
+PGM_P const profile_names[] PROGMEM = { profile_name_0, profile_name_1, profile_name_2, profile_name_3, profile_name_4 };
+
+
+ const Profile_t profile_0 = { .soakTemp = 180, .soakDuration = 110, .rampUpRate = 3.0, .peakTemp = 250, .peakDuration = 25, .rampDownRate = 5.0 };
+ const Profile_t profile_1 = { .soakTemp = 140, .soakDuration = 110, .rampUpRate = 3.0, .peakTemp = 230, .peakDuration = 20, .rampDownRate = 5.0 };
+ const Profile_t profile_2 = { .soakTemp = 200, .soakDuration =  10, .rampUpRate = 5.0, .peakTemp = 240, .peakDuration = 600, .rampDownRate = 3.0 };
+ const Profile_t profile_3 = { .soakTemp = 160, .soakDuration =  10, .rampUpRate = 5.0, .peakTemp = 180, .peakDuration = 900, .rampDownRate = 3.0 };
+ const Profile_t profile_4 = { .soakTemp = 180, .soakDuration =  10, .rampUpRate = 5.0, .peakTemp = 180, .peakDuration = 360, .rampDownRate = 3.0 };
+	
+
+volatile uint32_t zeroCrossTicks = 0;
 
 
 int main (void)
 {
+
+	const Profile_t profiles[] = { profile_0, profile_1, profile_2, profile_3, profile_4 };
+
 	timer_cnt = 0;
 	
 	board_init();
@@ -178,7 +186,7 @@ int main (void)
 			}
 
 			// update ui depending on state and values
-			ui_update();
+			ui_update(profiles[selected_profile]);
 
 		}
 
@@ -313,13 +321,13 @@ void init_state()
 	current_temp2 = 0.0;
 	target_temp = 0;
 	heater1_on = false;
-	heater2_on = true;
+	heater2_on = false;
 	fan_on = false;
 }
 
 volatile uint8_t last_state = -1;
 
-void ui_update()
+void ui_update(Profile_t profile)
 {
 	const uint8_t char_per_line = DISPLAY_WIDTH-sizeof(FONT[0]);
 	char tmp[char_per_line+1];
@@ -338,7 +346,7 @@ void ui_update()
 		for (uint8_t i = 0; i < PROFILE_CNT; i++) {
 			lcd_gotoxy(0, 2+i);
 			
-			strcpy_P(tmp, (PGM_P)pgm_read_word(&(profiles[i])));
+			strcpy_P(tmp, (PGM_P)pgm_read_word(&(profile_names[i])));
 			
 			if (i == selected_profile) {
 				sprintf(line, "->%s", tmp);
@@ -354,15 +362,29 @@ void ui_update()
 		break;
 		case STATE_PROFILE_SELECTED:
 		lcd_gotoxy(0, 2);
-		strcpy_P(tmp, (PGM_P)pgm_read_word(&(profiles[selected_profile])));
+		strcpy_P(tmp, (PGM_P)pgm_read_word(&(profile_names[selected_profile])));
 		sprintf(line, "Profile:  %s", tmp);
 		lcd_puts(line);
 		lcd_gotoxy(0, 4);
 		lcd_puts("Starten?");
 		break;
 		case STATE_REFLOW_STARTED:
+		lcd_gotoxy(0, 1);
+		strcpy_P(tmp, (PGM_P)pgm_read_word(&(profile_names[selected_profile])));
+		sprintf(line, "P: %s", tmp);
+		lcd_puts(line);
 		lcd_gotoxy(0, 2);
-		lcd_puts("reflowing...");
+		sprintf(line, "Target: %dC", profile.soakTemp);
+		lcd_puts(line);
+		lcd_gotoxy(0, 3);
+		sprintf(line, "T1: %5.1fC T2: %5.1fC", current_temp1, current_temp2);
+		lcd_puts(line);
+		lcd_gotoxy(0, 4);
+		sprintf(line, "H1: %s H2: %s F: %s", heater1_on ? "1":"0", heater2_on ? "1":"0", fan_on ? "1":"0");
+		lcd_puts(line);
+		lcd_gotoxy(0, 5);
+		lcd_putc(101+ ' ');
+		
 		break;
 		case STATE_REFLOW_CANCEL_CONFIRMATION:
 		lcd_gotoxy(0, 3);

@@ -234,7 +234,8 @@ void lcd_putc(char c)
 		if( (cursorPosition.x >= DISPLAY_WIDTH-sizeof(FONT[0])) || (c < ' ') ) break;
 		// mapping char
 		c -= ' ';
-		if (c >= pgm_read_byte(&special_char[0][1]) ) {
+		char first_special = pgm_read_byte(&special_char[0][1]);
+		if (c >= first_special) {
 			char temp = c;
 			c = 0xff;
 			for (uint8_t i=0; pgm_read_byte(&special_char[i][1]) != 0xff; i++) {

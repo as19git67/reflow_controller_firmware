@@ -42,11 +42,21 @@
 #define STATE_REFLOW_CANCELED	4
 #define STATE_REFLOW_FINISHED	5
 
+typedef struct profileValues_s {
+	int16_t soakTemp;
+	int16_t soakDuration;
+	int16_t peakTemp;
+	int16_t peakDuration;
+	double  rampUpRate;
+	double  rampDownRate;
+} Profile_t;
+
+
 void tmr_init(void);
 void init_state(void);
 void rotary_encoder_check(void);
 
-void ui_update(void);
+void ui_update(Profile_t profile);
 void update_state_for_ok(void);
 void update_state_for_cancel(void);
 void update_state_for_rotary(bool forward);
