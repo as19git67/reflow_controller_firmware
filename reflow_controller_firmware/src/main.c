@@ -58,10 +58,12 @@ bool fan_on;
 const char profile_0[] PROGMEM = "Bleifrei";
 const char profile_1[] PROGMEM = "Bleihaltig";
 const char profile_2[] PROGMEM = "Pizza";
+const char profile_3[] PROGMEM = "Baguette";
+const char profile_4[] PROGMEM = "Toast";
 
-PGM_P const profiles[] PROGMEM = { profile_0, profile_1, profile_2 };
+PGM_P const profiles[] PROGMEM = { profile_0, profile_1, profile_2, profile_3, profile_4 };
 
-#define PROFILE_CNT 3
+#define PROFILE_CNT 5
 
 
 volatile bool last_val_a = true;
@@ -74,14 +76,10 @@ int main (void)
 	board_init();
 	spi_master_init();
 	
-
 	tmr_init();
 
-	//MCUCSR &=  ~(1<<ISC2);	// interrupt at falling edge
-	//MCUCSR = 0;
-	//GICR |= (1<<6) |(1<<5); // Enable INT0 and INT2
-	//GICR |= (1<<6); // Enable INT0
-
+	//MCUCSR |= (1<<ISC2);
+	//GICR |= (1<<INT2);                 // Enable external interrupt INT2
 
 	lcd_init(LCD_DISP_ON);
 	
@@ -109,36 +107,12 @@ int main (void)
 	uint8_t cancel_switch_counter = 0;
 	bool switch_1_off = true;
 
-	uint8_t rot_a_low = 0;
-
 	while(true) {
 		
-		cli();
-
-		if (timer_cnt == 20)
+		if (timer_cnt >= 20)
 		{
 			timer_cnt = 0;
-		}
-		
-		uint8_t val_a = ROTARY_ENC_A_READ;
-		bool rotary_a = (val_a & (1<<ROTARY_ENC_A_PIN)) != 0;
-		uint8_t val_b = ROTARY_ENC_B_READ;
-		bool rotary_b = (val_b & (1<<ROTARY_ENC_B_PIN)) != 0;
 
-		if (last_val_a == true && rotary_a == false) {
-			rot_a_low++;
-			if (rot_a_low == 2) {
-				update_state_for_rotary(rotary_a == rotary_b); // forward (clockwise)
-				last_val_a = rotary_a;
-			}
-		}
-		if (rotary_a) {
-			rot_a_low = 0;
-			last_val_a = rotary_a;
-		}
-		
-
-		if (timer_cnt == 0) {
 			// check rotary encoder push button switch
 			bool rotary_sw_active = (ROTARY_ENC_SWITCH_READ & (1<<ROTARY_ENC_SWITCH_PIN)) == 0;	// low active
 			if (rotary_sw_active) {
@@ -184,12 +158,9 @@ int main (void)
 				}
 				cancel_switch_counter = 0;
 			}
-
-			// update ui depending on state and values
-			ui_update();
 			
 
-			if (led_counter >= 25) {
+			if (led_counter >= 20) {
 				led_counter = 0;
 				if (on) {
 					PORTD &= ~(1<<7);
@@ -205,10 +176,31 @@ int main (void)
 			{
 				led_counter++;
 			}
-		}
-		//sei();
 
-		//cli(); // don't allow interrupts
+			// update ui depending on state and values
+			ui_update();
+
+		}
+
+
+		//int8_t diff = rotary_encoder_read(2);
+		//if (diff > 0) {
+		//for (uint8_t i = 0; i < diff; i++) {
+		//update_state_for_rotary(true);
+		//}
+		//}
+		//else
+		//{
+		//if (diff < 0) {
+		//for (int8_t i = diff; i < 0; i++) {
+		//update_state_for_rotary(false);
+		//}
+		//}
+		//
+		//}
+		
+
+		cli(); // don't allow interrupts
 		
 		// go into idle mode if timer is not 0
 		//		if (timer_cnt == 0) {
@@ -224,12 +216,83 @@ int main (void)
 
 }
 
+void rotary_encoder_check()
+{
+	const uint8_t min_detections = 10;
+	const uint8_t pulses_per_step = 4;
+	static bool a_curr = 0;
+	static bool b_curr = 0;
+	static bool a_prev_step = 0;
+	static bool b_prev_step = 0;
+	static uint8_t a_cnt = 0;
+	static uint8_t b_cnt = 0;
+	static int8_t diff = 0;
+	
+	bool a = PHASE_A != 0;
+	bool b = PHASE_B != 0;
+
+	if (a == a_curr) {
+		a_cnt = 0;
+	}
+	else
+	{
+		a_cnt++;
+	}
+	// set a_curr only if it was detected at lease 10 times
+	if (a_cnt>= min_detections) {
+		a_curr = a;
+		a_cnt = 0;
+	}
+
+	if (b == b_curr) {
+		b_cnt = 0;
+	}
+	else
+	{
+		b_cnt++;
+	}
+	// set b_curr only if it was detected at lease 10 times
+	if (b_cnt>=min_detections) {
+		b_curr = b;
+		b_cnt = 0;
+	}
+	
+	// forward:  00 10 11 01
+	// A: 0110
+	// B: 0011
+	if ((!a_prev_step && !b_prev_step && a_curr && !b_curr) || (a_prev_step && !b_prev_step && a_curr && b_curr) || (a_prev_step && b_prev_step && !a_curr && b_curr) || (!a_prev_step && b_prev_step && !a_curr && !b_curr)) {
+		diff++;
+		a_prev_step = a_curr;
+		b_prev_step = b_curr;
+	}
+	else
+	{
+		// backward: 01 11 10 00
+		// A: 0110
+		// B: 1100
+		if ((!a_prev_step && b_prev_step && a_curr && b_curr) || (a_prev_step && b_prev_step && a_curr && !b_curr) || (a_prev_step && !b_prev_step && !a_curr && !b_curr) || (!a_prev_step && !b_prev_step && !a_curr && b_curr)) {
+			diff--;
+			a_prev_step = a_curr;
+			b_prev_step = b_curr;
+		}
+	}
+	if (diff >= pulses_per_step) {
+		update_state_for_rotary(true);
+		diff = 0;
+		} else {
+		if (diff < (-1 * pulses_per_step)) {
+			update_state_for_rotary(false);
+			diff = 0;
+		}
+	}
+}
 
 ISR(TIMER0_COMP_vect)
 {
+	rotary_encoder_check();
+
 	timer_cnt++;
 }
-
 
 void tmr_init(void)
 {

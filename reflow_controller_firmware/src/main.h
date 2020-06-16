@@ -19,6 +19,9 @@
 #define ROTARY_ENC_B_READ		PINB
 #define ROTARY_ENC_B_PIN		PINB4
 
+#define PHASE_A     (ROTARY_ENC_A_READ & 1<<ROTARY_ENC_A_PIN)
+#define PHASE_B     (ROTARY_ENC_B_READ & 1<<ROTARY_ENC_B_PIN)
+
 // ok switch in rotary encode: PD1
 #define ROTARY_ENC_SWITCH_DDR	DDRD
 #define ROTARY_ENC_SWITCH_PORT	PORTD
@@ -41,6 +44,8 @@
 
 void tmr_init(void);
 void init_state(void);
+void rotary_encoder_check(void);
+
 void ui_update(void);
 void update_state_for_ok(void);
 void update_state_for_cancel(void);
