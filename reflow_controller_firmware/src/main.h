@@ -60,6 +60,10 @@ typedef struct profileValues_s {
 void tmr_init(void);
 void init_state(void);
 void rotary_encoder_check(void);
+void check_switch_cancel(void);
+void check_switch_rotary_encoder(Profile_t profile);
+void blink_led(void);
+void read_temperature(void);
 
 void ui_update(Profile_t profile);
 void update_state_for_ok(Profile_t profile);

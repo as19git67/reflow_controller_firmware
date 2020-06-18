@@ -82,7 +82,9 @@ PGM_P const reflow_stage_names[] PROGMEM = { reflow_stage_name_0, reflow_stage_n
 
 static uint8_t reflow_stage = REFLOW_STAGE_PREHEAT;
 
+
 volatile uint32_t zeroCrossTicks = 0;
+
 uint16_t ticks_per_second = 1000;
 static uint16_t ticks_count = 0;
 static uint16_t seconds_count = 0;
@@ -94,7 +96,6 @@ static float prev2_temp2 = 0.0;
 
 int main (void)
 {
-
 	const Profile_t profiles[] = { profile_0, profile_1, profile_2, profile_3, profile_4 };
 
 	timer_cnt = 0;
@@ -114,8 +115,6 @@ int main (void)
 	
 	DDRD |= 1<<7;
 	PORTD |= 1<<7;
-	uint8_t led_counter = 0;
-	bool on = true;
 	
 	ROTARY_ENC_A_DDR  &= ~(1<<ROTARY_ENC_A_PIN); // input
 	ROTARY_ENC_A_PORT &= ~(1<<ROTARY_ENC_A_PIN); // no pullup
@@ -125,13 +124,10 @@ int main (void)
 
 	ROTARY_ENC_SWITCH_DDR &= ~(1<<ROTARY_ENC_SWITCH_PIN); // input
 	ROTARY_ENC_SWITCH_PORT |= (1<<ROTARY_ENC_SWITCH_PIN); // pullup
-	uint8_t rotary_switch_counter = 0;
-	bool rotary_switch_off = true;
 
 	SWITCH_1_DDR &= ~(1<<SWITCH_1_PIN); // input
 	SWITCH_1_PORT |= (1<<SWITCH_1_PIN); // pullup
-	uint8_t cancel_switch_counter = 0;
-	bool switch_1_off = true;
+	
 
 	while(true) {
 		
@@ -140,72 +136,23 @@ int main (void)
 			timer_cnt = 0;
 
 			// check rotary encoder push button switch
-			bool rotary_sw_active = (ROTARY_ENC_SWITCH_READ & (1<<ROTARY_ENC_SWITCH_PIN)) == 0;	// low active
-			if (rotary_sw_active) {
-				if (rotary_switch_counter < 2) {
-					rotary_switch_counter++;
-				}
-				else
-				{
-					// rotary encoder switch pressed
-					if (rotary_switch_off) {
-						rotary_switch_off = false;
-						update_state_for_ok(profiles[selected_profile]);
-					}
-				}
-			}
-			else
-			{
-				if (rotary_switch_counter == 2) {	// if pressed was recognized
-					rotary_switch_off = true;
-				}
-				rotary_switch_counter = 0;
-			}
+			check_switch_rotary_encoder(profiles[selected_profile]);
 
 			// check cancel push button switch
-			bool sw_1_active = (SWITCH_1_READ & (1<<SWITCH_1_PIN)) == 0;	// low active
-			if (sw_1_active) {
-				if (cancel_switch_counter < 2) {
-					cancel_switch_counter++;
-				}
-				else
-				{
-					// cancel switch pressed
-					if (switch_1_off) {
-						switch_1_off = false;
-						update_state_for_cancel();
-					}
-				}
-			}
-			else
-			{
-				if (cancel_switch_counter == 2) {	// if pressed was recognized
-					switch_1_off = true;
-				}
-				cancel_switch_counter = 0;
+			check_switch_cancel();
+			
+			blink_led();
+			
+			if (state == STATE_REFLOW_STARTED) {
+				read_temperature();
 			}
 			
-
-			if (led_counter >= 20) {
-				led_counter = 0;
-				if (on) {
-					PORTD &= ~(1<<7);
-					on = false;
-				}
-				else
-				{
-					PORTD |= 1<<7;
-					on = true;
-				}
-			}
-			else
-			{
-				led_counter++;
-			}
-
 			// update ui depending on state and values
 			ui_update(profiles[selected_profile]);
+		}
 
+		if (state == STATE_REFLOW_STARTED) {
+			// todo
 		}
 
 		cli(); // don't allow interrupts
@@ -236,7 +183,6 @@ void init_state()
 	fan_on = false;
 }
 
-volatile uint8_t last_state = -1;
 
 void ui_update(Profile_t profile)
 {
@@ -244,6 +190,8 @@ void ui_update(Profile_t profile)
 	char tmp[char_per_line+1];
 	char line[char_per_line+1];
 	char stage_name[char_per_line+1];
+
+	static uint8_t last_state = -1;
 
 	if (last_state != state)
 	{
@@ -432,6 +380,41 @@ void update_state_for_rotary(bool forward)
 	}
 }
 
+ISR(TIMER0_COMP_vect)
+{
+	rotary_encoder_check();
+
+	timer_cnt++;
+	
+	ticks_count++;
+	if (ticks_count > ticks_per_second) {
+		seconds_count++;
+		ticks_count = 0;
+		prev2_temp1 = prev1_temp1;
+		prev2_temp2 = prev1_temp2;
+		prev1_temp1 = current_temp1;
+		prev1_temp2 = current_temp2;
+	}
+}
+
+void tmr_init(void)
+{
+	TCCR0 = ((1<<WGM01) | (1<<CS02) | (1<<CS00)); // CTC-Mode, Prescaler = 1024
+	OCR0 = F_CPU / 1024/ 1000; // 4 at 4Mhz (1ms Timer-Rate)
+	//	TCCR0 = ((1<<WGM01) | (1<<CS02)); // CTC-Mode, Prescaler = 256
+	//	OCR0 = F_CPU / 256/ 50; // 203 at 4Mhz (2ms Timer-Rate)
+
+	// switch on timer interrupts
+	TIMSK |= (1<<OCIE0);
+}
+
+void read_temperature(void)
+{
+	// todo
+	current_temp1 += 0.05;
+	current_temp2 += 0.05;
+}
+
 void rotary_encoder_check()
 {
 	const uint8_t min_detections = 10;
@@ -503,30 +486,81 @@ void rotary_encoder_check()
 	}
 }
 
-ISR(TIMER0_COMP_vect)
+void check_switch_rotary_encoder(Profile_t profile)
 {
-	rotary_encoder_check();
+	static uint8_t rotary_switch_counter = 0;
+	static bool rotary_switch_off = true;
 
-	timer_cnt++;
-	
-	ticks_count++;
-	if (ticks_count > ticks_per_second) {
-		seconds_count++;
-		ticks_count = 0;
-		prev2_temp1 = prev1_temp1;
-		prev2_temp2 = prev1_temp2;
-		prev1_temp1 = current_temp1;
-		prev1_temp2 = current_temp2;
+	bool rotary_sw_active = (ROTARY_ENC_SWITCH_READ & (1<<ROTARY_ENC_SWITCH_PIN)) == 0;	// low active
+	if (rotary_sw_active) {
+		if (rotary_switch_counter < 2) {
+			rotary_switch_counter++;
+		}
+		else
+		{
+			// rotary encoder switch pressed
+			if (rotary_switch_off) {
+				rotary_switch_off = false;
+				update_state_for_ok(profile);
+			}
+		}
+	}
+	else
+	{
+		if (rotary_switch_counter == 2) {	// if pressed was recognized
+			rotary_switch_off = true;
+		}
+		rotary_switch_counter = 0;
 	}
 }
 
-void tmr_init(void)
+void check_switch_cancel()
 {
-	TCCR0 = ((1<<WGM01) | (1<<CS02) | (1<<CS00)); // CTC-Mode, Prescaler = 1024
-	OCR0 = F_CPU / 1024/ 1000; // 4 at 4Mhz (1ms Timer-Rate)
-	//	TCCR0 = ((1<<WGM01) | (1<<CS02)); // CTC-Mode, Prescaler = 256
-	//	OCR0 = F_CPU / 256/ 50; // 203 at 4Mhz (2ms Timer-Rate)
+	static uint8_t cancel_switch_counter = 0;
+	static bool switch_1_off = true;
 
-	// switch on timer interrupts
-	TIMSK |= (1<<OCIE0);
+	bool sw_1_active = (SWITCH_1_READ & (1<<SWITCH_1_PIN)) == 0;	// low active
+	if (sw_1_active) {
+		if (cancel_switch_counter < 2) {
+			cancel_switch_counter++;
+		}
+		else
+		{
+			// cancel switch pressed
+			if (switch_1_off) {
+				switch_1_off = false;
+				update_state_for_cancel();
+			}
+		}
+	}
+	else
+	{
+		if (cancel_switch_counter == 2) {	// if pressed was recognized
+			switch_1_off = true;
+		}
+		cancel_switch_counter = 0;
+	}
+}
+
+void blink_led()
+{
+	static 	uint8_t led_counter = 0;
+	static bool on = true;
+
+	if (led_counter >= 20) {
+		led_counter = 0;
+		if (on) {
+			PORTD &= ~(1<<7);
+			on = false;
+		}
+		else
+		{
+			PORTD |= 1<<7;
+			on = true;
+		}
+	}
+	else
+	{
+		led_counter++;
+	}
 }
