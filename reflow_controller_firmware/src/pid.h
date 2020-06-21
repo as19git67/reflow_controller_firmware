@@ -11,7 +11,7 @@
 
 #define SCALING_FACTOR  128
 
-typedef struct PID_DATA{
+typedef struct PID_DATA {
 	int16_t lastProcessValue;
 	int32_t sumError;
 	int16_t P_Factor;

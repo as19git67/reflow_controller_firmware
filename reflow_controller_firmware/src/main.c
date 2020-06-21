@@ -39,6 +39,7 @@
 #include "spi.h"
 #include "lcd.h"
 #include "font.h"
+#include "pid.h"
 
 volatile uint8_t timer_cnt;
 
@@ -82,12 +83,14 @@ PGM_P const reflow_stage_names[] PROGMEM = { reflow_stage_name_0, reflow_stage_n
 
 static uint8_t reflow_stage = REFLOW_STAGE_PREHEAT;
 
-
+pidData_t pid;	// PID controller instance data
+static int16_t pid_result = 0;
 volatile uint32_t zeroCrossTicks = 0;
 
 uint16_t ticks_per_second = 1000;
 static uint16_t ticks_count = 0;
-static uint16_t seconds_count = 0;
+static uint16_t pid_sample_ticks_count = 0;
+static uint16_t total_seconds_count = 0;
 static uint16_t seconds_duration = 0;
 static float prev1_temp1 = 0.0;
 static float prev1_temp2 = 0.0;
@@ -131,12 +134,45 @@ int main (void)
 
 	while(true) {
 		
-		if (timer_cnt >= 20)
+		if (state == STATE_REFLOW_STARTED) {
+			switch(reflow_stage) {
+				case REFLOW_STAGE_PREHEAT:
+				if (pid_sample_ticks_count == 0) {
+		Profile_t profile = profiles[selected_profile];
+					pid_result = pid_controller(profile.soakTemp, (prev1_temp1 + prev1_temp2)/2, &pid);
+				}
+				// todo if temp and time reached: pid init with new values and set reflow_stage to REFLOW_STAGE_SOAK
+				// todo if temp not reached in time: error -> stop process
+				break;
+				case REFLOW_STAGE_SOAK:
+				if (pid_sample_ticks_count == 0) {
+		Profile_t profile = profiles[selected_profile];
+					// todo calc setpoint depending on time
+					pid_result = pid_controller(profile.soakTemp, (prev1_temp1 + prev1_temp2)/2, &pid);
+				}
+				// todo if temp and time reached: pid init with new values and set reflow_stage to REFLOW_STAGE_REFLOW
+				// todo if temp not reached in time: error -> stop process
+				break;
+				case REFLOW_STAGE_REFLOW:
+				if (pid_sample_ticks_count == 0) {
+		Profile_t profile = profiles[selected_profile];
+					// todo calc setpoint depending on time
+					pid_result = pid_controller(profile.peakTemp - 5, (prev1_temp1 + prev1_temp2)/2, &pid);
+				}
+				// todo
+				break;
+				case REFLOW_STAGE_COOLDOWN:
+				break;
+			}
+		}
+
+		if (timer_cnt >= 50)
 		{
 			timer_cnt = 0;
+		Profile_t profile = profiles[selected_profile];
 
 			// check rotary encoder push button switch
-			check_switch_rotary_encoder(profiles[selected_profile]);
+			check_switch_rotary_encoder(profile);
 
 			// check cancel push button switch
 			check_switch_cancel();
@@ -148,11 +184,7 @@ int main (void)
 			}
 			
 			// update ui depending on state and values
-			ui_update(profiles[selected_profile]);
-		}
-
-		if (state == STATE_REFLOW_STARTED) {
-			// todo
+			ui_update(profile);
 		}
 
 		cli(); // don't allow interrupts
@@ -181,6 +213,8 @@ void init_state()
 	heater1_on = false;
 	heater2_on = false;
 	fan_on = false;
+	
+	pid_result = 0;
 }
 
 
@@ -206,7 +240,7 @@ void ui_update(Profile_t profile)
 		for (uint8_t i = 0; i < PROFILE_CNT; i++) {
 			lcd_gotoxy(0, 2+i);
 			
-			strcpy_P(tmp, (PGM_P)pgm_read_word(&(profile_names[i])));
+			strncpy_P(tmp, (PGM_P)pgm_read_word(&(profile_names[i])), char_per_line+1);
 			
 			if (i == selected_profile) {
 				snprintf(line, char_per_line, "->%s", tmp);
@@ -222,7 +256,7 @@ void ui_update(Profile_t profile)
 		break;
 		case STATE_PROFILE_SELECTED:
 		lcd_gotoxy(0, 2);
-		strcpy_P(tmp, (PGM_P)pgm_read_word(&(profile_names[selected_profile])));
+		strncpy_P(tmp, (PGM_P)pgm_read_word(&(profile_names[selected_profile])), char_per_line+1);
 		snprintf(line, char_per_line, "Profile:  %s", tmp);
 		lcd_puts(line);
 		lcd_gotoxy(0, 4);
@@ -230,12 +264,13 @@ void ui_update(Profile_t profile)
 		break;
 		case STATE_REFLOW_STARTED:
 		lcd_gotoxy(0, 1);
-		strcpy_P(tmp, (PGM_P)pgm_read_word(&(profile_names[selected_profile])));
-		strcpy_P(stage_name, (PGM_P)pgm_read_word(&(reflow_stage_names[reflow_stage])));
+		strncpy_P(tmp, (PGM_P)pgm_read_word(&(profile_names[selected_profile])), char_per_line+1);
+		strncpy_P(stage_name, (PGM_P)pgm_read_word(&(reflow_stage_names[reflow_stage])), char_per_line+1);
 		snprintf(line, char_per_line, "%s %s", stage_name, tmp);
 		lcd_puts(line);
 		lcd_gotoxy(0, 2);
-		snprintf(line, char_per_line, "Target: %dC", profile.soakTemp);
+		// todo: use real target temp
+		snprintf(line, char_per_line, "Target: %dC P: %d", profile.soakTemp, pid_result);
 		lcd_puts(line);
 		lcd_gotoxy(0, 3);
 		snprintf(line, char_per_line, "T1: %5.1fC T2: %5.1fC", current_temp1, current_temp2);
@@ -245,10 +280,10 @@ void ui_update(Profile_t profile)
 		lcd_puts(line);
 		lcd_gotoxy(0, 5);
 		{
-			uint8_t minutes_running = seconds_count / 60;
-			uint8_t seconds_running = seconds_count - minutes_running * 60;
+			uint8_t minutes_running = total_seconds_count / 60;
+			uint8_t seconds_running = total_seconds_count - minutes_running * 60;
 
-			int16_t seconds_remaining = seconds_duration - seconds_count;
+			int16_t seconds_remaining = seconds_duration - total_seconds_count;
 			if (seconds_remaining < 0) {
 				seconds_remaining = 0;
 			}
@@ -264,7 +299,7 @@ void ui_update(Profile_t profile)
 		}
 		lcd_puts(line);
 		lcd_gotoxy(0, 7);
-		snprintf(line, char_per_line, "T1 %4.1fC/s T2 %4.1fC/s", prev2_temp1 - prev1_temp1, prev2_temp2 - prev1_temp2);
+		snprintf(line, char_per_line, "T1 %4.1fC/s T2 %4.1fC/s", prev1_temp1 - prev2_temp1, prev1_temp2 - prev2_temp2);
 		lcd_puts(line);
 
 		break;
@@ -294,17 +329,22 @@ void update_state_for_ok(Profile_t profile)
 		state = STATE_PROFILE_SELECTED;
 		break;
 		case STATE_PROFILE_SELECTED:
+		// => start reflow process
+
 		ticks_count = 0;
-		seconds_count = 0;
+		total_seconds_count = 0;
 		prev1_temp1 = 0.0;
 		prev1_temp2 = 0.0;
 		prev2_temp1 = 0.0;
 		prev2_temp2 = 0.0;
-		// calculate duration
+
 		seconds_duration = profile.soakDuration + (profile.peakTemp - 5 - profile.soakTemp) / profile.rampUpRate + profile.peakDuration + (profile.peakTemp - 20) / profile.rampDownRate;
 		reflow_stage = REFLOW_STAGE_PREHEAT;
 		target_temp = profile.soakTemp;
+		pid_init(PID_KP_PREHEAT, PID_KI_PREHEAT, PID_KD_PREHEAT, &pid);
+		reflow_stage = REFLOW_STAGE_PREHEAT;
 		state = STATE_REFLOW_STARTED;
+		pid_sample_ticks_count = 0;
 		break;
 		case STATE_REFLOW_STARTED:
 		break;
@@ -388,12 +428,19 @@ ISR(TIMER0_COMP_vect)
 	
 	ticks_count++;
 	if (ticks_count > ticks_per_second) {
-		seconds_count++;
+		total_seconds_count++;
 		ticks_count = 0;
 		prev2_temp1 = prev1_temp1;
 		prev2_temp2 = prev1_temp2;
 		prev1_temp1 = current_temp1;
 		prev1_temp2 = current_temp2;
+	}
+	
+	if (state == STATE_REFLOW_STARTED) {
+		pid_sample_ticks_count++;
+		if (pid_sample_ticks_count > PID_SAMPLE_TIME_MS) {
+			pid_sample_ticks_count = 0;
+		}
 	}
 }
 
@@ -411,8 +458,10 @@ void tmr_init(void)
 void read_temperature(void)
 {
 	// todo
-	current_temp1 += 0.05;
-	current_temp2 += 0.05;
+	float r1 = rand() / (float)RAND_MAX;
+	current_temp1 += r1;
+	float r2 = rand() / (float)RAND_MAX;
+	current_temp2 += r2;
 }
 
 void rotary_encoder_check()
