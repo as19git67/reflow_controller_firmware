@@ -65,6 +65,9 @@
 #define REFLOW_STAGE_REFLOW		2
 #define REFLOW_STAGE_COOLDOWN	3
 
+#define TEMP_SENSORS_CNT		2
+#define TEMP_MEASUREMENTS		10
+
 typedef struct profileValues_s {
 	int16_t soakTemp;
 	int16_t soakDuration;
@@ -79,12 +82,13 @@ void tmr_init(void);
 void init_state(void);
 void rotary_encoder_check(void);
 void check_switch_cancel(void);
-void check_switch_rotary_encoder(Profile_t profile);
+void check_switch_rotary_encoder(const Profile_t* profile);
 void blink_led(void);
 void read_temperature(void);
 
-void ui_update(Profile_t profile);
-void update_state_for_ok(Profile_t profile);
+void update_pid(void);
+void ui_update(const Profile_t* profile);
+void update_state_for_ok(const Profile_t* profile);
 void update_state_for_cancel(void);
 void update_state_for_rotary(bool forward);
 

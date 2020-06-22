@@ -46,9 +46,7 @@ volatile uint8_t timer_cnt;
 
 volatile uint8_t state;
 
-volatile uint8_t selected_profile;
-float current_temp1;
-float current_temp2;
+volatile uint8_t selected_profile_idx;
 float target_temp;
 bool heater1_on;
 bool heater2_on;
@@ -71,6 +69,7 @@ const Profile_t profile_2 = { .soakTemp = 200, .soakDuration =  10, .rampUpRate 
 const Profile_t profile_3 = { .soakTemp = 160, .soakDuration =  10, .rampUpRate = 5.0, .peakTemp = 180, .peakDuration = 900, .rampDownRate = 3.0 };
 const Profile_t profile_4 = { .soakTemp = 180, .soakDuration =  10, .rampUpRate = 5.0, .peakTemp = 180, .peakDuration = 360, .rampDownRate = 3.0 };
 
+const Profile_t* p_selected_profile;
 
 #define REFLOW_STAGES_CNT 4
 
@@ -81,7 +80,7 @@ const char reflow_stage_name_3[] PROGMEM = "cooldown";
 
 PGM_P const reflow_stage_names[] PROGMEM = { reflow_stage_name_0, reflow_stage_name_1, reflow_stage_name_2, reflow_stage_name_3 };
 
-static uint8_t reflow_stage = REFLOW_STAGE_PREHEAT;
+uint8_t reflow_stage = REFLOW_STAGE_PREHEAT;
 
 pidData_t pid;	// PID controller instance data
 static int16_t pid_result = 0;
@@ -92,10 +91,13 @@ static uint16_t ticks_count = 0;
 static uint16_t pid_sample_ticks_count = 0;
 static uint16_t total_seconds_count = 0;
 static uint16_t seconds_duration = 0;
-static float prev1_temp1 = 0.0;
-static float prev1_temp2 = 0.0;
-static float prev2_temp1 = 0.0;
-static float prev2_temp2 = 0.0;
+
+float temp_measurements[TEMP_MEASUREMENTS][TEMP_SENSORS_CNT];
+uint8_t temp_measurements_cnt = 0;
+
+// avg temps for each sensor measured at the last second and one second before
+float prev_temps[2][TEMP_SENSORS_CNT];
+
 
 int main (void)
 {
@@ -133,46 +135,18 @@ int main (void)
 	
 
 	while(true) {
-		
-		if (state == STATE_REFLOW_STARTED) {
-			switch(reflow_stage) {
-				case REFLOW_STAGE_PREHEAT:
-				if (pid_sample_ticks_count == 0) {
-		Profile_t profile = profiles[selected_profile];
-					pid_result = pid_controller(profile.soakTemp, (prev1_temp1 + prev1_temp2)/2, &pid);
-				}
-				// todo if temp and time reached: pid init with new values and set reflow_stage to REFLOW_STAGE_SOAK
-				// todo if temp not reached in time: error -> stop process
-				break;
-				case REFLOW_STAGE_SOAK:
-				if (pid_sample_ticks_count == 0) {
-		Profile_t profile = profiles[selected_profile];
-					// todo calc setpoint depending on time
-					pid_result = pid_controller(profile.soakTemp, (prev1_temp1 + prev1_temp2)/2, &pid);
-				}
-				// todo if temp and time reached: pid init with new values and set reflow_stage to REFLOW_STAGE_REFLOW
-				// todo if temp not reached in time: error -> stop process
-				break;
-				case REFLOW_STAGE_REFLOW:
-				if (pid_sample_ticks_count == 0) {
-		Profile_t profile = profiles[selected_profile];
-					// todo calc setpoint depending on time
-					pid_result = pid_controller(profile.peakTemp - 5, (prev1_temp1 + prev1_temp2)/2, &pid);
-				}
-				// todo
-				break;
-				case REFLOW_STAGE_COOLDOWN:
-				break;
-			}
+		p_selected_profile = &profiles[selected_profile_idx];
+
+		if (state == STATE_REFLOW_STARTED && pid_sample_ticks_count) {
+			update_pid();
 		}
 
 		if (timer_cnt >= 50)
 		{
 			timer_cnt = 0;
-		Profile_t profile = profiles[selected_profile];
 
 			// check rotary encoder push button switch
-			check_switch_rotary_encoder(profile);
+			check_switch_rotary_encoder(p_selected_profile);
 
 			// check cancel push button switch
 			check_switch_cancel();
@@ -184,11 +158,11 @@ int main (void)
 			}
 			
 			// update ui depending on state and values
-			ui_update(profile);
+			ui_update(p_selected_profile);
 		}
 
-		cli(); // don't allow interrupts
 		
+		cli(); // don't allow interrupts
 		// go into idle mode if timer is not 0
 		//		if (timer_cnt == 0) {
 		MCUCR &= ~((1<<SE) | (1<<SM2) | (1<<SM1) | (1<<SM0));
@@ -206,21 +180,67 @@ int main (void)
 void init_state()
 {
 	state = STATE_START;
-	selected_profile = 0;
-	current_temp1 = 0.0;
-	current_temp2 = 0.0;
+	selected_profile_idx = 0;
 	target_temp = 0;
 	heater1_on = false;
 	heater2_on = false;
 	fan_on = false;
 	
 	pid_result = 0;
+	for (uint8_t i = 0; i < TEMP_SENSORS_CNT; i++) {
+		prev_temps[0][i] = 0.0;
+		prev_temps[1][i] = 0.0;
+		temp_measurements[0][i] = 0;
+		temp_measurements_cnt = 1;
+	}
 }
 
 
-void ui_update(Profile_t profile)
+void update_pid()
 {
-	const uint8_t char_per_line = DISPLAY_WIDTH-sizeof(FONT[0]);
+	if (temp_measurements_cnt > 0) {
+		
+		float average_temp = 0.0;
+		for(uint8_t i = 0; i < TEMP_SENSORS_CNT; i++) {
+			average_temp = average_temp + temp_measurements[temp_measurements_cnt -1][i];	// take latest temperatures
+		}
+		average_temp = average_temp / TEMP_SENSORS_CNT;
+		
+		switch(reflow_stage) {
+			case REFLOW_STAGE_PREHEAT:
+			pid_result = pid_controller(p_selected_profile->soakTemp, average_temp, &pid);
+			// todo if temp and time reached: pid init with new values and set reflow_stage to REFLOW_STAGE_SOAK
+			// todo if temp not reached in time: error -> stop process
+			break;
+			case REFLOW_STAGE_SOAK:
+			// todo calc setpoint depending on time
+			pid_result = pid_controller(p_selected_profile->soakTemp, average_temp, &pid);
+			// todo if temp and time reached: pid init with new values and set reflow_stage to REFLOW_STAGE_REFLOW
+			// todo if temp not reached in time: error -> stop process
+			break;
+			case REFLOW_STAGE_REFLOW:
+			// todo calc setpoint depending on time
+			pid_result = pid_controller(p_selected_profile->peakTemp - 5, average_temp, &pid);
+			// todo
+			break;
+			case REFLOW_STAGE_COOLDOWN:
+			break;
+		}
+		if (pid_result <=0) {
+			heater1_on = false;
+			heater2_on = false;
+			} else {
+			heater1_on = true;
+			heater2_on = true;
+			// todo set %on for heater
+		}
+	}
+}
+
+void ui_update(const Profile_t* profile)
+{
+	const uint8_t px_per_char = sizeof(FONT[0]);
+	const uint8_t char_per_line = DISPLAY_WIDTH / px_per_char;
 	char tmp[char_per_line+1];
 	char line[char_per_line+1];
 	char stage_name[char_per_line+1];
@@ -242,7 +262,7 @@ void ui_update(Profile_t profile)
 			
 			strncpy_P(tmp, (PGM_P)pgm_read_word(&(profile_names[i])), char_per_line+1);
 			
-			if (i == selected_profile) {
+			if (i == selected_profile_idx) {
 				snprintf(line, char_per_line, "->%s", tmp);
 				//	lcd_puts("->*");
 			}
@@ -256,7 +276,7 @@ void ui_update(Profile_t profile)
 		break;
 		case STATE_PROFILE_SELECTED:
 		lcd_gotoxy(0, 2);
-		strncpy_P(tmp, (PGM_P)pgm_read_word(&(profile_names[selected_profile])), char_per_line+1);
+		strncpy_P(tmp, (PGM_P)pgm_read_word(&(profile_names[selected_profile_idx])), char_per_line+1);
 		snprintf(line, char_per_line, "Profile:  %s", tmp);
 		lcd_puts(line);
 		lcd_gotoxy(0, 4);
@@ -264,16 +284,16 @@ void ui_update(Profile_t profile)
 		break;
 		case STATE_REFLOW_STARTED:
 		lcd_gotoxy(0, 1);
-		strncpy_P(tmp, (PGM_P)pgm_read_word(&(profile_names[selected_profile])), char_per_line+1);
+		strncpy_P(tmp, (PGM_P)pgm_read_word(&(profile_names[selected_profile_idx])), char_per_line+1);
 		strncpy_P(stage_name, (PGM_P)pgm_read_word(&(reflow_stage_names[reflow_stage])), char_per_line+1);
 		snprintf(line, char_per_line, "%s %s", stage_name, tmp);
 		lcd_puts(line);
 		lcd_gotoxy(0, 2);
 		// todo: use real target temp
-		snprintf(line, char_per_line, "Target: %dC P: %d", profile.soakTemp, pid_result);
+		snprintf(line, char_per_line, "Tgt %dC P %d", profile->soakTemp, pid_result);
 		lcd_puts(line);
 		lcd_gotoxy(0, 3);
-		snprintf(line, char_per_line, "T1: %5.1fC T2: %5.1fC", current_temp1, current_temp2);
+		snprintf(line, char_per_line, "T1: %5.1fC T2: %5.1fC", temp_measurements[temp_measurements_cnt-1][0], temp_measurements[temp_measurements_cnt-1][1]);
 		lcd_puts(line);
 		lcd_gotoxy(0, 4);
 		snprintf(line, char_per_line, "H1: %s H2: %s F: %s", heater1_on ? "1":"0", heater2_on ? "1":"0", fan_on ? "1":"0");
@@ -282,6 +302,9 @@ void ui_update(Profile_t profile)
 		{
 			uint8_t minutes_running = total_seconds_count / 60;
 			uint8_t seconds_running = total_seconds_count - minutes_running * 60;
+			if (seconds_running > 59) {
+				seconds_running = 59;
+			}
 
 			int16_t seconds_remaining = seconds_duration - total_seconds_count;
 			if (seconds_remaining < 0) {
@@ -289,17 +312,20 @@ void ui_update(Profile_t profile)
 			}
 			uint8_t minutes_left = seconds_remaining / 60;
 			uint8_t seconds_left = seconds_remaining - minutes_left * 60;
+			if (seconds_left > 59) {
+				seconds_left = 59;
+			}
 			snprintf(line, char_per_line, "t: %02d:%02d left: %02d:%02d", minutes_running, seconds_running, minutes_left, seconds_left);
 		}
 		lcd_puts(line);
 		lcd_gotoxy(0, 6);
 		{
-			float diff_temp = (current_temp1 + current_temp2) / 2 - target_temp;
-			snprintf(line, char_per_line, "Tdiff: %5.1fC", diff_temp);
+			float diff_temp = (temp_measurements[temp_measurements_cnt-1][0] + temp_measurements[temp_measurements_cnt-1][1]) / 2 - target_temp;
+			snprintf(line, char_per_line, "Tdiff: %5.1fC  ", diff_temp);
 		}
 		lcd_puts(line);
 		lcd_gotoxy(0, 7);
-		snprintf(line, char_per_line, "T1 %4.1fC/s T2 %4.1fC/s", prev1_temp1 - prev2_temp1, prev1_temp2 - prev2_temp2);
+		snprintf(line, char_per_line, "D %4.1fC/s %4.1fC/s", prev_temps[0][0] - prev_temps[1][0], prev_temps[0][1] - prev_temps[1][1]);
 		lcd_puts(line);
 
 		break;
@@ -322,7 +348,7 @@ void ui_update(Profile_t profile)
 	}
 }
 
-void update_state_for_ok(Profile_t profile)
+void update_state_for_ok(const Profile_t* profile)
 {
 	switch(state) {
 		case STATE_START:
@@ -333,15 +359,16 @@ void update_state_for_ok(Profile_t profile)
 
 		ticks_count = 0;
 		total_seconds_count = 0;
-		prev1_temp1 = 0.0;
-		prev1_temp2 = 0.0;
-		prev2_temp1 = 0.0;
-		prev2_temp2 = 0.0;
+		for (uint8_t i = 0; i < TEMP_SENSORS_CNT; i++) {
+			prev_temps[0][i] = 0.0;
+			prev_temps[1][i] = 0.0;
+		}
 
-		seconds_duration = profile.soakDuration + (profile.peakTemp - 5 - profile.soakTemp) / profile.rampUpRate + profile.peakDuration + (profile.peakTemp - 20) / profile.rampDownRate;
+		seconds_duration = profile->soakDuration + (profile->peakTemp - 5 - profile->soakTemp) / profile->rampUpRate + profile->peakDuration + (profile->peakTemp - 20) / profile->rampDownRate;
 		reflow_stage = REFLOW_STAGE_PREHEAT;
-		target_temp = profile.soakTemp;
+		target_temp = profile->soakTemp;
 		pid_init(PID_KP_PREHEAT, PID_KI_PREHEAT, PID_KD_PREHEAT, &pid);
+		pid_reset_integrator(&pid);
 		reflow_stage = REFLOW_STAGE_PREHEAT;
 		state = STATE_REFLOW_STARTED;
 		pid_sample_ticks_count = 0;
@@ -387,22 +414,22 @@ void update_state_for_rotary(bool forward)
 	switch(state) {
 		case STATE_START:
 		if (forward) {
-			if (selected_profile >= (PROFILE_CNT - 1)) {
-				selected_profile = 0;
+			if (selected_profile_idx >= (PROFILE_CNT - 1)) {
+				selected_profile_idx = 0;
 			}
 			else
 			{
-				selected_profile++;
+				selected_profile_idx++;
 			}
 		}
 		else
 		{
-			if (selected_profile == 0) {
-				selected_profile = PROFILE_CNT - 1;
+			if (selected_profile_idx == 0) {
+				selected_profile_idx = PROFILE_CNT - 1;
 			}
 			else
 			{
-				selected_profile--;
+				selected_profile_idx--;
 			}
 
 		}
@@ -430,10 +457,15 @@ ISR(TIMER0_COMP_vect)
 	if (ticks_count > ticks_per_second) {
 		total_seconds_count++;
 		ticks_count = 0;
-		prev2_temp1 = prev1_temp1;
-		prev2_temp2 = prev1_temp2;
-		prev1_temp1 = current_temp1;
-		prev1_temp2 = current_temp2;
+		
+		for (uint8_t i = 0; i < TEMP_SENSORS_CNT; i++) {
+			prev_temps[1][i] = prev_temps[0][i];	// move the latest to the older value
+			prev_temps[0][i] = 0;	// start calculating a new avg temp based on the last n measurements
+			for(uint8_t j = 0; j < temp_measurements_cnt; j++) {
+				prev_temps[0][i] += temp_measurements[j][i];
+			}
+			prev_temps[0][i] = prev_temps[0][i] / temp_measurements_cnt;
+		}
 	}
 	
 	if (state == STATE_REFLOW_STARTED) {
@@ -457,11 +489,27 @@ void tmr_init(void)
 
 void read_temperature(void)
 {
-	// todo
-	float r1 = rand() / (float)RAND_MAX;
-	current_temp1 += r1;
-	float r2 = rand() / (float)RAND_MAX;
-	current_temp2 += r2;
+	if (temp_measurements_cnt < TEMP_MEASUREMENTS) {
+		temp_measurements_cnt++;
+	}
+	else
+	{
+		for (uint8_t i= 0; i < TEMP_SENSORS_CNT; i++)
+		{
+			for (uint8_t j = 1; j < temp_measurements_cnt; j++) {
+				temp_measurements[j-1][i] = temp_measurements[j][i];
+			}
+		}
+	}
+	for (uint8_t i= 0; i < TEMP_SENSORS_CNT; i++)
+	{
+		// todo replace by real sensor readings
+		float r = rand() / (float)RAND_MAX;
+		float t = temp_measurements[temp_measurements_cnt-2][i] + r;
+
+		temp_measurements[temp_measurements_cnt-1][i] = t;
+	}
+
 }
 
 void rotary_encoder_check()
@@ -535,7 +583,7 @@ void rotary_encoder_check()
 	}
 }
 
-void check_switch_rotary_encoder(Profile_t profile)
+void check_switch_rotary_encoder(const Profile_t* profile)
 {
 	static uint8_t rotary_switch_counter = 0;
 	static bool rotary_switch_off = true;
