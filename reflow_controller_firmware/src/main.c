@@ -84,7 +84,11 @@ uint8_t reflow_stage = REFLOW_STAGE_PREHEAT;
 
 pidData_t pid;	// PID controller instance data
 static int16_t pid_result = 0;
-volatile uint32_t zeroCrossTicks = 0;
+volatile uint32_t zero_cross_ticks = 0;
+volatile float ticks_for_half_sinus_wave = 0;
+volatile bool do_zero_cross_measurement = true;
+const uint16_t zero_cross_measurements = 1000;
+volatile uint16_t zero_cross_measurement_cnt = 0;
 
 uint16_t ticks_per_second = 1000;
 static uint16_t ticks_count = 0;
@@ -112,26 +116,15 @@ int main (void)
 
 	//MCUCSR |= (1<<ISC2);
 	//GICR |= (1<<INT2);                 // Enable external interrupt INT2
+	MCUCR |= (1<<ISC01);
+	MCUCR &= ~(1<<ISC00);
+	GICR |= (1<<INT0);                 // Enable external interrupt INT0	(zero cross)
 
 	lcd_init(LCD_DISP_ON);
 	
 	init_state();
 	
 	
-	DDRD |= 1<<7;
-	PORTD |= 1<<7;
-	
-	ROTARY_ENC_A_DDR  &= ~(1<<ROTARY_ENC_A_PIN); // input
-	ROTARY_ENC_A_PORT &= ~(1<<ROTARY_ENC_A_PIN); // no pullup
-	ROTARY_ENC_B_DDR  &= ~(1<<ROTARY_ENC_B_PIN); // input
-	ROTARY_ENC_B_PORT &= ~(1<<ROTARY_ENC_B_PIN); // no pullup
-	
-
-	ROTARY_ENC_SWITCH_DDR &= ~(1<<ROTARY_ENC_SWITCH_PIN); // input
-	ROTARY_ENC_SWITCH_PORT |= (1<<ROTARY_ENC_SWITCH_PIN); // pullup
-
-	SWITCH_1_DDR &= ~(1<<SWITCH_1_PIN); // input
-	SWITCH_1_PORT |= (1<<SWITCH_1_PIN); // pullup
 	
 
 	while(true) {
@@ -227,12 +220,13 @@ void update_pid()
 			break;
 		}
 		if (pid_result <=0) {
-			heater1_on = false;
-			heater2_on = false;
-			} else {
-			heater1_on = true;
-			heater2_on = true;
-			// todo set %on for heater
+			switch_heater_1(false);
+			switch_heater_2(false);
+		}
+		else
+		{
+			switch_heater_1(true);
+			switch_heater_2(true);
 		}
 	}
 }
@@ -256,7 +250,16 @@ void ui_update(const Profile_t* profile)
 	
 	switch(state) {
 		case STATE_START:
+
+		if (do_zero_cross_measurement == false) {
+			snprintf(line, char_per_line, "ZC ticks: %3.2f", ticks_for_half_sinus_wave);
+			lcd_gotoxy(0, 1);
+			lcd_puts(line);
+		}
 		
+		LED_SWITCH_2_PORT &= ~(1<<LED_SWITCH_2_PIN);	// switch green led off
+		LED_SWITCH_3_PORT &= ~(1<<LED_SWITCH_3_PIN);	// switch red led off
+
 		for (uint8_t i = 0; i < PROFILE_CNT; i++) {
 			lcd_gotoxy(0, 2+i);
 			
@@ -283,6 +286,7 @@ void ui_update(const Profile_t* profile)
 		lcd_puts("Starten?");
 		break;
 		case STATE_REFLOW_STARTED:
+		LED_SWITCH_2_PORT |= (1<<LED_SWITCH_2_PIN);	// switch green led on
 		lcd_gotoxy(0, 1);
 		strncpy_P(tmp, (PGM_P)pgm_read_word(&(profile_names[selected_profile_idx])), char_per_line+1);
 		strncpy_P(stage_name, (PGM_P)pgm_read_word(&(reflow_stage_names[reflow_stage])), char_per_line+1);
@@ -334,6 +338,7 @@ void ui_update(const Profile_t* profile)
 		lcd_puts("Reflow abbrechen?");
 		break;
 		case STATE_REFLOW_CANCELED:
+		LED_SWITCH_2_PORT &= ~(1<<LED_SWITCH_2_PIN);	// switch green led off
 		lcd_gotoxy(0, 3);
 		lcd_puts("Reflow abgebrochen");
 		lcd_gotoxy(0, 5);
@@ -342,6 +347,14 @@ void ui_update(const Profile_t* profile)
 		case STATE_REFLOW_FINISHED:
 		lcd_gotoxy(0, 3);
 		lcd_puts("Reflow fertig");
+		lcd_gotoxy(0, 5);
+		lcd_puts("OK => Anfang");
+		break;
+		case STATE_REFLOW_ERROR:
+		LED_SWITCH_2_PORT &= ~(1<<LED_SWITCH_2_PIN);	// switch green led off
+		LED_SWITCH_3_PORT |= (1<<LED_SWITCH_3_PIN);	// switch red led on
+		lcd_gotoxy(0, 3);
+		lcd_puts("Reflow Fehler");
 		lcd_gotoxy(0, 5);
 		lcd_puts("OK => Anfang");
 		break;
@@ -447,11 +460,31 @@ void update_state_for_rotary(bool forward)
 	}
 }
 
+
+ISR(INT0_vect)
+{
+	if (do_zero_cross_measurement) {
+		if (zero_cross_measurement_cnt < zero_cross_measurements) {
+			zero_cross_measurement_cnt++;
+		}
+		if (zero_cross_measurement_cnt >= zero_cross_measurements) {
+			ticks_for_half_sinus_wave = (float)zero_cross_ticks / (float)zero_cross_measurement_cnt;
+			do_zero_cross_measurement = false;
+			zero_cross_measurement_cnt = 0;
+		}
+	}
+	else
+	{
+		zero_cross_ticks = 0;
+	}
+}
+
 ISR(TIMER0_COMP_vect)
 {
 	rotary_encoder_check();
 
 	timer_cnt++;
+	zero_cross_ticks++;
 	
 	ticks_count++;
 	if (ticks_count > ticks_per_second) {
@@ -485,6 +518,46 @@ void tmr_init(void)
 
 	// switch on timer interrupts
 	TIMSK |= (1<<OCIE0);
+}
+
+
+void switch_heater_1(bool on)
+{
+	if (on)
+	{
+		OUT_1_PORT |= (1<<OUT_1_PIN);
+	}
+	else
+	{
+		OUT_1_PORT &= ~(1<<OUT_1_PIN);
+	}
+	heater1_on = on;
+}
+
+void switch_heater_2(bool on)
+{
+	if (on)
+	{
+		OUT_2_PORT |= (1<<OUT_2_PIN);
+	}
+	else
+	{
+		OUT_2_PORT &= ~(1<<OUT_2_PIN);
+	}
+	heater2_on = on;
+}
+
+void switch_fan(bool on)
+{
+	if (on)
+	{
+		OUT_3_PORT |= (1<<OUT_3_PIN);
+	}
+	else
+	{
+		OUT_3_PORT &= ~(1<<OUT_3_PIN);
+	}
+	fan_on = on;
 }
 
 void read_temperature(void)
@@ -616,7 +689,7 @@ void check_switch_cancel()
 	static uint8_t cancel_switch_counter = 0;
 	static bool switch_1_off = true;
 
-	bool sw_1_active = (SWITCH_1_READ & (1<<SWITCH_1_PIN)) == 0;	// low active
+	bool sw_1_active = (SWITCH_3_READ & (1<<SWITCH_3_PIN)) == 0;	// low active
 	if (sw_1_active) {
 		if (cancel_switch_counter < 2) {
 			cancel_switch_counter++;
@@ -647,12 +720,12 @@ void blink_led()
 	if (led_counter >= 20) {
 		led_counter = 0;
 		if (on) {
-			PORTD &= ~(1<<7);
+			LED_READY_PORT &= ~(1<<LED_READY_PIN);
 			on = false;
 		}
 		else
 		{
-			PORTD |= 1<<7;
+			LED_READY_PORT |= (1<<LED_READY_PIN);
 			on = true;
 		}
 	}

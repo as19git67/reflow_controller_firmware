@@ -21,13 +21,13 @@ void spi_master_init(void)
 {
 	// SPI DDR = PORTB
 	// configure SCLK, MOSI und CSX as output
-	spi_ddr |= (1<<spi_sclk_bit) | (1<<spi_mosi_bit) | (1<<spi_cs0_bit) | (1<<spi_cs1_bit) | (1<<spi_cs2_bit) | (1<<spi_cs3_bit) | (1<<spi_cs4_bit);
+	spi_ddr |= (1<<spi_sclk_bit) | (1<<spi_mosi_bit) | (1<<spi_cs0_bit) | (1<<spi_cs1_bit);
 
 	// configure MISO as input
 	spi_ddr &= (uint8_t) ~(1<<spi_miso_bit);
 
 	// set all CSX high
-	spi_port |= (1<<spi_cs0_bit) | (1<<spi_cs1_bit) | (1<<spi_cs2_bit) | (1<<spi_cs3_bit) | (1<<spi_cs4_bit);
+	spi_port |= (1<<spi_cs0_bit) | (1<<spi_cs1_bit);
 
 	// set SCLK and MOSI low
 	spi_port &= (uint8_t) ~((1<<spi_sclk_bit)& (1<<spi_mosi_bit));

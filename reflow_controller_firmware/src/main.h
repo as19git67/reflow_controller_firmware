@@ -9,30 +9,8 @@
 #ifndef MAIN_H_
 #define MAIN_H_
 
-// rotary encoder: A: PB2/INT2, B: PB4
-#define ROTARY_ENC_A_DDR		DDRB
-#define ROTARY_ENC_A_PORT		PORTB
-#define ROTARY_ENC_A_READ		PINB
-#define ROTARY_ENC_A_PIN		PINB2
-#define ROTARY_ENC_B_DDR		DDRB
-#define ROTARY_ENC_B_PORT		PORTB
-#define ROTARY_ENC_B_READ		PINB
-#define ROTARY_ENC_B_PIN		PINB4
-
 #define PHASE_A     (ROTARY_ENC_A_READ & 1<<ROTARY_ENC_A_PIN)
 #define PHASE_B     (ROTARY_ENC_B_READ & 1<<ROTARY_ENC_B_PIN)
-
-// ok switch in rotary encode: PD1
-#define ROTARY_ENC_SWITCH_DDR	DDRD
-#define ROTARY_ENC_SWITCH_PORT	PORTD
-#define ROTARY_ENC_SWITCH_READ	PIND
-#define ROTARY_ENC_SWITCH_PIN	PIND1
-
-// cancel switch: PA1
-#define SWITCH_1_DDR	DDRA
-#define SWITCH_1_PORT	PORTA
-#define SWITCH_1_READ	PINA
-#define SWITCH_1_PIN	PINA1
 
 // ***** PID PARAMETERS *****
 // ***** PRE-HEAT STAGE *****
@@ -91,5 +69,8 @@ void ui_update(const Profile_t* profile);
 void update_state_for_ok(const Profile_t* profile);
 void update_state_for_cancel(void);
 void update_state_for_rotary(bool forward);
+void switch_heater_1(bool on);
+void switch_heater_2(bool on);
+void switch_fan(bool on);
 
 #endif /* MAIN_H_ */
