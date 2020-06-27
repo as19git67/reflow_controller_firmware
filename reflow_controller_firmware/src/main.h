@@ -24,18 +24,18 @@
 
 // ***** PID PARAMETERS *****
 // ***** PRE-HEAT STAGE *****
-#define PID_KP_PREHEAT 300
-#define PID_KI_PREHEAT 5
-#define PID_KD_PREHEAT 1
+#define PID_KP_PREHEAT 600
+#define PID_KI_PREHEAT 4
+#define PID_KD_PREHEAT 0.5
 
 // ***** SOAKING STAGE *****
-#define PID_KP_SOAK 300
-#define PID_KI_SOAK 0.05
-#define PID_KD_SOAK 250
+#define PID_KP_SOAK 400
+#define PID_KI_SOAK 4
+#define PID_KD_SOAK 150
 
 // ***** REFLOW STAGE *****
-#define PID_KP_REFLOW 300
-#define PID_KI_REFLOW 0.05
+#define PID_KP_REFLOW 800
+#define PID_KI_REFLOW 1
 #define PID_KD_REFLOW 350
 
 #define PID_SAMPLE_TIME_MS 2000

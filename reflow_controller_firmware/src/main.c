@@ -65,7 +65,7 @@ const char profile_name_4[] PROGMEM = "Toast";
 PGM_P const profile_names[] PROGMEM = { profile_name_0, profile_name_1, profile_name_2, profile_name_3, profile_name_4 };
 
 
-const Profile_t profile_0 = { .preheatTemp = 175, .preheatMaxDuration = (175 - 20), .soakTemp = 185, .soakDuration = 110, .rampUpRate = 3.0, .peakTemp = 245, .peakDuration = 25, .rampDownRate = 5.0 };
+const Profile_t profile_0 = { .preheatTemp = 175, .preheatMaxDuration = (175 - 20), .soakTemp = 190, .soakDuration = 110, .rampUpRate = 3.0, .peakTemp = 240, .peakDuration = 25, .rampDownRate = 5.0 };
 const Profile_t profile_1 = { .preheatTemp = 135, .preheatMaxDuration = (135 - 20), .soakTemp = 140, .soakDuration = 110, .rampUpRate = 3.0, .peakTemp = 230, .peakDuration = 20, .rampDownRate = 5.0 };
 const Profile_t profile_2 = { .preheatTemp = 190, .preheatMaxDuration = (190 - 20), .soakTemp = 200, .soakDuration =  10, .rampUpRate = 5.0, .peakTemp = 240, .peakDuration = 600, .rampDownRate = 3.0 };
 const Profile_t profile_3 = { .preheatTemp = 155, .preheatMaxDuration = (155 - 20), .soakTemp = 160, .soakDuration =  10, .rampUpRate = 5.0, .peakTemp = 180, .peakDuration = 900, .rampDownRate = 3.0 };
@@ -253,7 +253,7 @@ void goto_stage_reflow()
 {
 	reflow_stage = REFLOW_STAGE_REFLOW;
 	reflow_stage_seconds_count = 0;
-	target_temp = p_selected_profile->peakTemp - 5;
+	target_temp = p_selected_profile->peakTemp - 3;
 	seconds_duration = (target_temp - p_selected_profile->soakTemp) / p_selected_profile->rampUpRate + p_selected_profile->peakDuration;
 	pid_init(PID_KP_REFLOW, PID_KI_REFLOW, PID_KD_REFLOW, &pid);
 	pid_reset_integrator(&pid);
@@ -294,7 +294,7 @@ void update_pid()
 
 		switch(reflow_stage) {
 			case REFLOW_STAGE_PREHEAT:
-			if (pid_result == 0 && temperature > (p_selected_profile->soakTemp - 5)) {
+			if (temperature >= (p_selected_profile->preheatTemp)) {
 				goto_stage_soak();
 			}
 			if (reflow_stage_seconds_count > (p_selected_profile->preheatMaxDuration)) {
@@ -303,20 +303,21 @@ void update_pid()
 			// todo if temp not reached in time: error -> stop process
 			break;
 			case REFLOW_STAGE_SOAK:
-			if (reflow_stage_seconds_count > p_selected_profile->soakDuration) {
-				if (temperature > p_selected_profile->soakTemp -3) {
-					goto_stage_reflow();
-				}
-				else
-				{
+			if (reflow_stage_seconds_count > p_selected_profile->soakDuration && temperature >= p_selected_profile->soakTemp)
+			{
+				goto_stage_reflow();
+			}
+			else
+			{
+				if (reflow_stage_seconds_count > p_selected_profile->soakDuration * 1.5) {
 					abort_reflow(temp_low_after_duration);
-					// todo store error code so that ui can display it
 				}
 			}
 			break;
 			case REFLOW_STAGE_REFLOW:
 			// todo: check for overtime
-			if (temperature < p_selected_profile->peakTemp - 5) {
+			if (temperature < p_selected_profile->peakTemp - 5)
+			{
 				reflow_stage_seconds_count = 0;
 			}
 			else
@@ -426,7 +427,8 @@ void update_ui()
 		lcd_gotoxy(0, 2);
 		lcd_puts("T: Soll   Ist1  Ist2");
 		lcd_gotoxy(0, 3);
-		snprintf(line, char_per_line, " %5.1f   %4d  %4d", target_temp, (int)(temp_measurements[temp_measurements_cnt-1][0]+0.5), (int)(temp_measurements[temp_measurements_cnt-1][1]+0.5));
+//		snprintf(line, char_per_line, "  %5.1f  %5d %5d", target_temp, (int)(temp_measurements[temp_measurements_cnt-1][0]+0.5), (int)(temp_measurements[temp_measurements_cnt-1][1]+0.5));
+		snprintf(line, char_per_line, "  %5.1f  %5d %5d", target_temp, (int)(prev_temps[0][0]+0.5), (int)(prev_temps[0][1]+0.5));
 		lcd_puts(line);
 		
 		// temp increase / decrease per second
@@ -544,6 +546,7 @@ void update_state_for_ok()
 		case STATE_REFLOW_ERROR:
 		abort_reflow(no_error);
 		state = STATE_START;
+		switch_fan(false);
 		break;
 	}
 }
@@ -682,7 +685,7 @@ ISR(TIMER0_COMP_vect)
 		// print values at serial
 		if (ticks_count == 0) {
 			char line[100];
-			snprintf(line, sizeof(line), "%d;%0.1f;%0.1f;%0.1f", total_seconds_count, target_temp, prev_temps[0][0], prev_temps[0][1]);
+			snprintf(line, sizeof(line), "%d;%0.1f;%0.1f;%0.1f;%d\n", total_seconds_count, target_temp, prev_temps[0][0], prev_temps[0][1], pid_result);
 			uart_puts(line);
 		}
 
@@ -951,6 +954,10 @@ void blink_led()
 
 void init_uart()
 {
+//	UCSRB |= (1 << RXEN) | (1 << TXEN) | (1 << RXCIE);        // UART TX einschalten
+	UCSRB |= (1 << RXEN) | (1 << TXEN);        // UART TX einschalten
+    UCSRC |= (3 << UCSZ0);  
+	
 	UBRRH = UBRRH_VALUE;
 	UBRRL = UBRRL_VALUE;
 	/* evtl. verkuerzt falls Register aufeinanderfolgen (vgl. Datenblatt)
