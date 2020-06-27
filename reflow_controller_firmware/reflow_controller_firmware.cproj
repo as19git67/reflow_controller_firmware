@@ -241,6 +241,12 @@
     <Compile Include="src\main.h">
       <SubType>compile</SubType>
     </Compile>
+    <Compile Include="src\max31855.c">
+      <SubType>compile</SubType>
+    </Compile>
+    <Compile Include="src\max31855.h">
+      <SubType>compile</SubType>
+    </Compile>
     <Compile Include="src\pid.c">
       <SubType>compile</SubType>
     </Compile>

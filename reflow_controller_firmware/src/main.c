@@ -40,6 +40,8 @@
 #include "lcd.h"
 #include "font.h"
 #include "pid.h"
+#include "max31855.h"
+#include <util/setbaud.h>
 
 volatile uint8_t timer_cnt;
 
@@ -63,11 +65,11 @@ const char profile_name_4[] PROGMEM = "Toast";
 PGM_P const profile_names[] PROGMEM = { profile_name_0, profile_name_1, profile_name_2, profile_name_3, profile_name_4 };
 
 
-const Profile_t profile_0 = { .soakTemp = 180, .soakDuration = 110, .rampUpRate = 3.0, .peakTemp = 250, .peakDuration = 25, .rampDownRate = 5.0 };
-const Profile_t profile_1 = { .soakTemp = 140, .soakDuration = 110, .rampUpRate = 3.0, .peakTemp = 230, .peakDuration = 20, .rampDownRate = 5.0 };
-const Profile_t profile_2 = { .soakTemp = 200, .soakDuration =  10, .rampUpRate = 5.0, .peakTemp = 240, .peakDuration = 600, .rampDownRate = 3.0 };
-const Profile_t profile_3 = { .soakTemp = 160, .soakDuration =  10, .rampUpRate = 5.0, .peakTemp = 180, .peakDuration = 900, .rampDownRate = 3.0 };
-const Profile_t profile_4 = { .soakTemp = 180, .soakDuration =  10, .rampUpRate = 5.0, .peakTemp = 180, .peakDuration = 360, .rampDownRate = 3.0 };
+const Profile_t profile_0 = { .preheatTemp = 175, .preheatMaxDuration = (175 - 20), .soakTemp = 185, .soakDuration = 110, .rampUpRate = 3.0, .peakTemp = 245, .peakDuration = 25, .rampDownRate = 5.0 };
+const Profile_t profile_1 = { .preheatTemp = 135, .preheatMaxDuration = (135 - 20), .soakTemp = 140, .soakDuration = 110, .rampUpRate = 3.0, .peakTemp = 230, .peakDuration = 20, .rampDownRate = 5.0 };
+const Profile_t profile_2 = { .preheatTemp = 190, .preheatMaxDuration = (190 - 20), .soakTemp = 200, .soakDuration =  10, .rampUpRate = 5.0, .peakTemp = 240, .peakDuration = 600, .rampDownRate = 3.0 };
+const Profile_t profile_3 = { .preheatTemp = 155, .preheatMaxDuration = (155 - 20), .soakTemp = 160, .soakDuration =  10, .rampUpRate = 5.0, .peakTemp = 180, .peakDuration = 900, .rampDownRate = 3.0 };
+const Profile_t profile_4 = { .preheatTemp = 175, .preheatMaxDuration = (175 - 20), .soakTemp = 180, .soakDuration =  10, .rampUpRate = 5.0, .peakTemp = 180, .peakDuration = 360, .rampDownRate = 3.0 };
 
 const Profile_t* p_selected_profile;
 
@@ -87,13 +89,15 @@ static int16_t pid_result = 0;
 volatile uint32_t zero_cross_ticks = 0;
 volatile float ticks_for_half_sinus_wave = 0;
 volatile bool do_zero_cross_measurement = true;
-const uint16_t zero_cross_measurements = 1000;
+const uint16_t zero_cross_measurements = 500;
 volatile uint16_t zero_cross_measurement_cnt = 0;
 
-uint16_t ticks_per_second = 1000;
+const uint16_t ticks_per_second = 1000;
+static uint16_t power_ticks_cnt = 0;
 static uint16_t ticks_count = 0;
 static uint16_t pid_sample_ticks_count = 0;
 static uint16_t total_seconds_count = 0;
+static uint16_t reflow_stage_seconds_count = 0;
 static uint16_t seconds_duration = 0;
 
 float temp_measurements[TEMP_MEASUREMENTS][TEMP_SENSORS_CNT];
@@ -102,6 +106,8 @@ uint8_t temp_measurements_cnt = 0;
 // avg temps for each sensor measured at the last second and one second before
 float prev_temps[2][TEMP_SENSORS_CNT];
 
+volatile uint8_t temp_reading_error_count[TEMP_SENSORS_CNT];
+volatile uint8_t reflow_abort_reason = no_error;
 
 int main (void)
 {
@@ -113,6 +119,7 @@ int main (void)
 	spi_master_init();
 	
 	tmr_init();
+	init_uart();
 
 	//MCUCSR |= (1<<ISC2);
 	//GICR |= (1<<INT2);                 // Enable external interrupt INT2
@@ -124,34 +131,33 @@ int main (void)
 	
 	init_state();
 	
-	
-	
-
 	while(true) {
 		p_selected_profile = &profiles[selected_profile_idx];
-
-		if (state == STATE_REFLOW_STARTED && pid_sample_ticks_count) {
-			update_pid();
-		}
-
-		if (timer_cnt >= 50)
+		
+		if (timer_cnt >= 50) // number of ms
 		{
 			timer_cnt = 0;
 
-			// check rotary encoder push button switch
-			check_switch_rotary_encoder(p_selected_profile);
-
-			// check cancel push button switch
-			check_switch_cancel();
+			// check switches
+			check_switch_rotary_encoder();
+			check_switch_2();
+			check_switch_3();
 			
 			blink_led();
 			
-			if (state == STATE_REFLOW_STARTED) {
+			if (state == STATE_REFLOW_STARTED || state == STATE_REFLOW_FINISHED || state == STATE_REFLOW_CANCEL_ASK_CONFIRMATION) {
 				read_temperature();
+				for (uint8_t i = 0; i < TEMP_SENSORS_CNT; i++) {
+					if (temp_reading_error_count[i] > MAX_TEMP_READING_ERRORS) {
+						// todo: in case reflow phase is almost finished, finish without temp measurements (switch heater off)
+						abort_reflow(temp_measurement_failure);
+						break;
+					}
+				}
 			}
 			
 			// update ui depending on state and values
-			ui_update(p_selected_profile);
+			update_ui();
 		}
 
 		
@@ -185,53 +191,156 @@ void init_state()
 		prev_temps[1][i] = 0.0;
 		temp_measurements[0][i] = 0;
 		temp_measurements_cnt = 1;
+		temp_reading_error_count[i] = 0;
 	}
 }
 
+
+void abort_reflow(uint8_t reason_code)
+{
+	reflow_abort_reason = reason_code;
+	if (reason_code == user_canceled)
+	{
+		state = STATE_REFLOW_CANCELED;
+	}
+	else
+	{
+		// abort reflow due to an error
+		state = STATE_REFLOW_ERROR;
+	}
+	switch_heater_1(false);
+	switch_heater_2(false);
+	switch_fan(true);
+	pid_result = 0;
+}
+
+void goto_stage_preheat()
+{
+	state = STATE_REFLOW_STARTED;
+
+	ticks_count = 0;
+	total_seconds_count = 0;
+	
+	for (uint8_t i = 0; i < TEMP_SENSORS_CNT; i++) {
+		prev_temps[0][i] = 0.0;
+		prev_temps[1][i] = 0.0;
+		temp_reading_error_count[i] = 0;
+	}
+
+
+	reflow_stage = REFLOW_STAGE_PREHEAT;
+	reflow_stage_seconds_count = 0;
+	seconds_duration = p_selected_profile->preheatMaxDuration;
+	target_temp =  p_selected_profile->preheatTemp;
+	pid_init(PID_KP_PREHEAT, PID_KI_PREHEAT, PID_KD_PREHEAT, &pid);
+	pid_reset_integrator(&pid);
+	pid_sample_ticks_count = 0;
+	switch_fan(true);
+}
+
+void goto_stage_soak()
+{
+	reflow_stage = REFLOW_STAGE_SOAK;
+	reflow_stage_seconds_count = 0;
+	seconds_duration = p_selected_profile->soakDuration;
+	target_temp = p_selected_profile->soakTemp;
+	pid_init(PID_KP_SOAK, PID_KI_SOAK, PID_KD_SOAK, &pid);
+	pid_reset_integrator(&pid);
+	pid_sample_ticks_count = 0;
+}
+
+void goto_stage_reflow()
+{
+	reflow_stage = REFLOW_STAGE_REFLOW;
+	reflow_stage_seconds_count = 0;
+	target_temp = p_selected_profile->peakTemp - 5;
+	seconds_duration = (target_temp - p_selected_profile->soakTemp) / p_selected_profile->rampUpRate + p_selected_profile->peakDuration;
+	pid_init(PID_KP_REFLOW, PID_KI_REFLOW, PID_KD_REFLOW, &pid);
+	pid_reset_integrator(&pid);
+	pid_sample_ticks_count = 0;
+}
+
+void goto_stage_cooldown()
+{
+	reflow_stage = REFLOW_STAGE_COOLDOWN;
+	reflow_stage_seconds_count = 0;
+	target_temp = 20;
+	seconds_duration = (p_selected_profile->peakTemp - target_temp) / p_selected_profile->rampDownRate;
+	pid_init(PID_KP_SOAK, PID_KI_SOAK, PID_KD_SOAK, &pid);
+	pid_reset_integrator(&pid);
+	pid_sample_ticks_count = 0;
+}
 
 void update_pid()
 {
 	if (temp_measurements_cnt > 0) {
 		
-		float average_temp = 0.0;
+		float temperature = 0.0;
 		for(uint8_t i = 0; i < TEMP_SENSORS_CNT; i++) {
-			average_temp = average_temp + temp_measurements[temp_measurements_cnt -1][i];	// take latest temperatures
+			float sum = 0.0;
+			for (uint8_t j = 0; j < temp_measurements_cnt; j++)
+			{
+				sum = sum + temp_measurements[j][i];
+			}
+			float t = sum / temp_measurements_cnt;
+			
+			// take maximum temperature
+			if (t > temperature) {
+				temperature = t;
+			}
 		}
-		average_temp = average_temp / TEMP_SENSORS_CNT;
 		
+		pid_result = pid_controller(target_temp, temperature, &pid);
+
 		switch(reflow_stage) {
 			case REFLOW_STAGE_PREHEAT:
-			pid_result = pid_controller(p_selected_profile->soakTemp, average_temp, &pid);
-			// todo if temp and time reached: pid init with new values and set reflow_stage to REFLOW_STAGE_SOAK
+			if (pid_result == 0 && temperature > (p_selected_profile->soakTemp - 5)) {
+				goto_stage_soak();
+			}
+			if (reflow_stage_seconds_count > (p_selected_profile->preheatMaxDuration)) {
+				abort_reflow(temp_low_after_duration);
+			}
 			// todo if temp not reached in time: error -> stop process
 			break;
 			case REFLOW_STAGE_SOAK:
-			// todo calc setpoint depending on time
-			pid_result = pid_controller(p_selected_profile->soakTemp, average_temp, &pid);
-			// todo if temp and time reached: pid init with new values and set reflow_stage to REFLOW_STAGE_REFLOW
-			// todo if temp not reached in time: error -> stop process
+			if (reflow_stage_seconds_count > p_selected_profile->soakDuration) {
+				if (temperature > p_selected_profile->soakTemp -3) {
+					goto_stage_reflow();
+				}
+				else
+				{
+					abort_reflow(temp_low_after_duration);
+					// todo store error code so that ui can display it
+				}
+			}
 			break;
 			case REFLOW_STAGE_REFLOW:
-			// todo calc setpoint depending on time
-			pid_result = pid_controller(p_selected_profile->peakTemp - 5, average_temp, &pid);
-			// todo
+			// todo: check for overtime
+			if (temperature < p_selected_profile->peakTemp - 5) {
+				reflow_stage_seconds_count = 0;
+			}
+			else
+			{
+				if ( reflow_stage_seconds_count > p_selected_profile->peakDuration) {
+					goto_stage_cooldown();
+				}
+			}
 			break;
 			case REFLOW_STAGE_COOLDOWN:
+			
+			// todo calc for cooldown rate
+			if (temperature < 40) {
+				switch_heater_1(false);
+				switch_heater_2(false);
+				switch_fan(false);
+				state = STATE_REFLOW_FINISHED;
+			}
 			break;
-		}
-		if (pid_result <=0) {
-			switch_heater_1(false);
-			switch_heater_2(false);
-		}
-		else
-		{
-			switch_heater_1(true);
-			switch_heater_2(true);
 		}
 	}
 }
 
-void ui_update(const Profile_t* profile)
+void update_ui()
 {
 	const uint8_t px_per_char = sizeof(FONT[0]);
 	const uint8_t char_per_line = DISPLAY_WIDTH / px_per_char;
@@ -244,21 +353,41 @@ void ui_update(const Profile_t* profile)
 	if (last_state != state)
 	{
 		lcd_clrscr();
-		lcd_puts("A.S. REFLOW Maschine");
+		
+		switch(state)
+		{
+			case STATE_REFLOW_STARTED:
+			break;
+			default:
+			lcd_puts("A.S. REFLOW Maschine");
+		}
+
 		last_state = state;
 	}
 	
+	if (reflow_abort_reason == no_error) {
+		LED_SWITCH_3_PORT &= ~(1<<LED_SWITCH_3_PIN);	// switch red led off
+	}
+	else
+	{
+		LED_SWITCH_3_PORT |= (1<<LED_SWITCH_3_PIN);	// switch red led on
+	}
+	if (heater1_on || heater2_on) {
+		LED_SWITCH_2_PORT |= (1<<LED_SWITCH_2_PIN);	// switch green led on
+	}
+	else
+	{
+		LED_SWITCH_2_PORT &= ~(1<<LED_SWITCH_2_PIN);	// switch green led off
+	}
 	switch(state) {
 		case STATE_START:
 
-		if (do_zero_cross_measurement == false) {
-			snprintf(line, char_per_line, "ZC ticks: %3.2f", ticks_for_half_sinus_wave);
-			lcd_gotoxy(0, 1);
-			lcd_puts(line);
-		}
+		//if (do_zero_cross_measurement == false) {
+		//snprintf(line, char_per_line, "ZC ticks: %3.2f", ticks_for_half_sinus_wave);
+		//lcd_gotoxy(0, 1);
+		//lcd_puts(line);
+		//}
 		
-		LED_SWITCH_2_PORT &= ~(1<<LED_SWITCH_2_PIN);	// switch green led off
-		LED_SWITCH_3_PORT &= ~(1<<LED_SWITCH_3_PIN);	// switch red led off
 
 		for (uint8_t i = 0; i < PROFILE_CNT; i++) {
 			lcd_gotoxy(0, 2+i);
@@ -286,31 +415,41 @@ void ui_update(const Profile_t* profile)
 		lcd_puts("Starten?");
 		break;
 		case STATE_REFLOW_STARTED:
-		LED_SWITCH_2_PORT |= (1<<LED_SWITCH_2_PIN);	// switch green led on
-		lcd_gotoxy(0, 1);
+		// Profile name and current reflow stage
+		lcd_gotoxy(0, 0);
 		strncpy_P(tmp, (PGM_P)pgm_read_word(&(profile_names[selected_profile_idx])), char_per_line+1);
 		strncpy_P(stage_name, (PGM_P)pgm_read_word(&(reflow_stage_names[reflow_stage])), char_per_line+1);
-		snprintf(line, char_per_line, "%s %s", stage_name, tmp);
+		snprintf(line, char_per_line, "%s: %s         ", tmp, stage_name);
 		lcd_puts(line);
+		
+		// Target and current temperatures
 		lcd_gotoxy(0, 2);
-		// todo: use real target temp
-		snprintf(line, char_per_line, "Tgt %dC P %d", profile->soakTemp, pid_result);
-		lcd_puts(line);
+		lcd_puts("T: Soll   Ist1  Ist2");
 		lcd_gotoxy(0, 3);
-		snprintf(line, char_per_line, "T1: %5.1fC T2: %5.1fC", temp_measurements[temp_measurements_cnt-1][0], temp_measurements[temp_measurements_cnt-1][1]);
+		snprintf(line, char_per_line, " %5.1f   %4d  %4d", target_temp, (int)(temp_measurements[temp_measurements_cnt-1][0]+0.5), (int)(temp_measurements[temp_measurements_cnt-1][1]+0.5));
 		lcd_puts(line);
+		
+		// temp increase / decrease per second
 		lcd_gotoxy(0, 4);
-		snprintf(line, char_per_line, "H1: %s H2: %s F: %s", heater1_on ? "1":"0", heater2_on ? "1":"0", fan_on ? "1":"0");
+		snprintf(line, char_per_line, "    dT/s: %4.1f  %4.1f", prev_temps[0][0] - prev_temps[1][0], prev_temps[0][1] - prev_temps[1][1]);
 		lcd_puts(line);
+		
+		// todo: remove
 		lcd_gotoxy(0, 5);
+		snprintf(line, char_per_line, "PID: %5d", pid_result);
+		lcd_puts(line);
+
+
+		// duration
+		lcd_gotoxy(0, 6);
 		{
-			uint8_t minutes_running = total_seconds_count / 60;
-			uint8_t seconds_running = total_seconds_count - minutes_running * 60;
+			uint8_t minutes_running = reflow_stage_seconds_count / 60;
+			uint8_t seconds_running = reflow_stage_seconds_count - minutes_running * 60;
 			if (seconds_running > 59) {
 				seconds_running = 59;
 			}
 
-			int16_t seconds_remaining = seconds_duration - total_seconds_count;
+			int16_t seconds_remaining = seconds_duration - reflow_stage_seconds_count;
 			if (seconds_remaining < 0) {
 				seconds_remaining = 0;
 			}
@@ -320,25 +459,14 @@ void ui_update(const Profile_t* profile)
 				seconds_left = 59;
 			}
 			snprintf(line, char_per_line, "t: %02d:%02d left: %02d:%02d", minutes_running, seconds_running, minutes_left, seconds_left);
+			lcd_puts(line);
 		}
-		lcd_puts(line);
-		lcd_gotoxy(0, 6);
-		{
-			float diff_temp = (temp_measurements[temp_measurements_cnt-1][0] + temp_measurements[temp_measurements_cnt-1][1]) / 2 - target_temp;
-			snprintf(line, char_per_line, "Tdiff: %5.1fC  ", diff_temp);
-		}
-		lcd_puts(line);
-		lcd_gotoxy(0, 7);
-		snprintf(line, char_per_line, "D %4.1fC/s %4.1fC/s", prev_temps[0][0] - prev_temps[1][0], prev_temps[0][1] - prev_temps[1][1]);
-		lcd_puts(line);
-
 		break;
-		case STATE_REFLOW_CANCEL_CONFIRMATION:
+		case STATE_REFLOW_CANCEL_ASK_CONFIRMATION:
 		lcd_gotoxy(0, 3);
 		lcd_puts("Reflow abbrechen?");
 		break;
 		case STATE_REFLOW_CANCELED:
-		LED_SWITCH_2_PORT &= ~(1<<LED_SWITCH_2_PIN);	// switch green led off
 		lcd_gotoxy(0, 3);
 		lcd_puts("Reflow abgebrochen");
 		lcd_gotoxy(0, 5);
@@ -351,17 +479,44 @@ void ui_update(const Profile_t* profile)
 		lcd_puts("OK => Anfang");
 		break;
 		case STATE_REFLOW_ERROR:
-		LED_SWITCH_2_PORT &= ~(1<<LED_SWITCH_2_PIN);	// switch green led off
-		LED_SWITCH_3_PORT |= (1<<LED_SWITCH_3_PIN);	// switch red led on
-		lcd_gotoxy(0, 3);
-		lcd_puts("Reflow Fehler");
-		lcd_gotoxy(0, 5);
+		lcd_gotoxy(0, 2);
+		lcd_puts("Reflow Fehler:");
+		uint8_t lineIdx = 3;
+		switch(reflow_abort_reason)
+		{
+			case temp_measurement_failure:
+			for (uint8_t i = 0; i < TEMP_SENSORS_CNT; i++) {
+				if (temp_reading_error_count[i] > MAX_TEMP_READING_ERRORS) {
+					lcd_gotoxy(0, lineIdx);
+					snprintf(line, char_per_line, "Fehler Temp. Sensor %d", i+1);
+					lcd_puts(line);
+					lineIdx++;
+				}
+			}
+			break;
+			case temp_low_after_duration:
+			lcd_gotoxy(0, ++lineIdx);
+			lcd_puts("T nicht erreicht");
+			break;
+			case no_error:
+			lcd_gotoxy(0, ++lineIdx);
+			lcd_puts("kein Fehler");
+			break;
+			case user_canceled:
+			lcd_gotoxy(0, ++lineIdx);
+			lcd_puts("Benutzerabbruch");
+			break;
+			default:
+			lcd_gotoxy(0, ++lineIdx);
+			lcd_puts("Unbekannter Grund");
+		}
+		lcd_gotoxy(0, 6);
 		lcd_puts("OK => Anfang");
 		break;
 	}
 }
 
-void update_state_for_ok(const Profile_t* profile)
+void update_state_for_ok()
 {
 	switch(state) {
 		case STATE_START:
@@ -369,33 +524,25 @@ void update_state_for_ok(const Profile_t* profile)
 		break;
 		case STATE_PROFILE_SELECTED:
 		// => start reflow process
-
-		ticks_count = 0;
-		total_seconds_count = 0;
-		for (uint8_t i = 0; i < TEMP_SENSORS_CNT; i++) {
-			prev_temps[0][i] = 0.0;
-			prev_temps[1][i] = 0.0;
-		}
-
-		seconds_duration = profile->soakDuration + (profile->peakTemp - 5 - profile->soakTemp) / profile->rampUpRate + profile->peakDuration + (profile->peakTemp - 20) / profile->rampDownRate;
-		reflow_stage = REFLOW_STAGE_PREHEAT;
-		target_temp = profile->soakTemp;
-		pid_init(PID_KP_PREHEAT, PID_KI_PREHEAT, PID_KD_PREHEAT, &pid);
-		pid_reset_integrator(&pid);
-		reflow_stage = REFLOW_STAGE_PREHEAT;
-		state = STATE_REFLOW_STARTED;
-		pid_sample_ticks_count = 0;
+		goto_stage_preheat();
 		break;
 		case STATE_REFLOW_STARTED:
+		state = STATE_REFLOW_CANCEL_ASK_CONFIRMATION;
 		break;
-		case STATE_REFLOW_CANCEL_CONFIRMATION:
-		// todo call function to abort reflow
-		state = STATE_REFLOW_CANCELED;
+		case STATE_REFLOW_CANCEL_ASK_CONFIRMATION:
+		abort_reflow(user_canceled);
 		break;
 		case STATE_REFLOW_CANCELED:
 		state = STATE_START;
+		reflow_abort_reason = no_error;
 		break;
 		case STATE_REFLOW_FINISHED:
+		abort_reflow(no_error);
+		state = STATE_START;
+		switch_fan(false);
+		break;
+		case STATE_REFLOW_ERROR:
+		abort_reflow(no_error);
 		state = STATE_START;
 		break;
 	}
@@ -410,9 +557,9 @@ void update_state_for_cancel()
 		state = STATE_START;
 		break;
 		case STATE_REFLOW_STARTED:
-		state = STATE_REFLOW_CANCEL_CONFIRMATION;
+		state = STATE_REFLOW_CANCEL_ASK_CONFIRMATION;
 		break;
-		case STATE_REFLOW_CANCEL_CONFIRMATION:
+		case STATE_REFLOW_CANCEL_ASK_CONFIRMATION:
 		state = STATE_REFLOW_STARTED;	// cancellation aborted
 		break;
 		case STATE_REFLOW_CANCELED:
@@ -451,7 +598,7 @@ void update_state_for_rotary(bool forward)
 		break;
 		case STATE_REFLOW_STARTED:
 		break;
-		case STATE_REFLOW_CANCEL_CONFIRMATION:
+		case STATE_REFLOW_CANCEL_ASK_CONFIRMATION:
 		break;
 		case STATE_REFLOW_CANCELED:
 		break;
@@ -485,11 +632,14 @@ ISR(TIMER0_COMP_vect)
 
 	timer_cnt++;
 	zero_cross_ticks++;
-	
+	power_ticks_cnt++;
 	ticks_count++;
+	
 	if (ticks_count > ticks_per_second) {
-		total_seconds_count++;
 		ticks_count = 0;
+		total_seconds_count++;
+		reflow_stage_seconds_count++;
+		power_ticks_cnt = 0;
 		
 		for (uint8_t i = 0; i < TEMP_SENSORS_CNT; i++) {
 			prev_temps[1][i] = prev_temps[0][i];	// move the latest to the older value
@@ -500,12 +650,42 @@ ISR(TIMER0_COMP_vect)
 			prev_temps[0][i] = prev_temps[0][i] / temp_measurements_cnt;
 		}
 	}
-	
-	if (state == STATE_REFLOW_STARTED) {
+
+	if (state == STATE_REFLOW_STARTED || state == STATE_REFLOW_CANCEL_ASK_CONFIRMATION) {
 		pid_sample_ticks_count++;
 		if (pid_sample_ticks_count > PID_SAMPLE_TIME_MS) {
 			pid_sample_ticks_count = 0;
+			update_pid();	// calc pid control value and switch heaters on for calc amount of time from period
 		}
+		
+		// do this every tick!
+		// switch heater on / off depending on needed energy
+		if (pid_result <=0) {
+			switch_heater_1(false);
+			switch_heater_2(false);
+		}
+		else
+		{
+			// switch heater on, if in the current second there are ticks left
+			if (power_ticks_cnt < pid_result)
+			{
+				switch_heater_1(true);
+				switch_heater_2(true);
+			}
+			else
+			{
+				switch_heater_1(false);
+				switch_heater_2(false);
+			}
+		}
+		
+		// print values at serial
+		if (ticks_count == 0) {
+			char line[100];
+			snprintf(line, sizeof(line), "%d;%0.1f;%0.1f;%0.1f", total_seconds_count, target_temp, prev_temps[0][0], prev_temps[0][1]);
+			uart_puts(line);
+		}
+
 	}
 }
 
@@ -576,13 +756,17 @@ void read_temperature(void)
 	}
 	for (uint8_t i= 0; i < TEMP_SENSORS_CNT; i++)
 	{
-		// todo replace by real sensor readings
-		float r = rand() / (float)RAND_MAX;
-		float t = temp_measurements[temp_measurements_cnt-2][i] + r;
-
+		float t;
+		MAX31855_t max31855 = max31855_read(i);
+		if (max31855.have_error) {
+			temp_reading_error_count[i]++;
+			t = temp_measurements[temp_measurements_cnt-2][i];	// duplicate previous reading
+			} else {
+			temp_reading_error_count[i] = 0;	// reset counter if reading was ok
+			t = max31855.temp;
+		}
 		temp_measurements[temp_measurements_cnt-1][i] = t;
 	}
-
 }
 
 void rotary_encoder_check()
@@ -656,7 +840,7 @@ void rotary_encoder_check()
 	}
 }
 
-void check_switch_rotary_encoder(const Profile_t* profile)
+void check_switch_rotary_encoder()
 {
 	static uint8_t rotary_switch_counter = 0;
 	static bool rotary_switch_off = true;
@@ -671,7 +855,7 @@ void check_switch_rotary_encoder(const Profile_t* profile)
 			// rotary encoder switch pressed
 			if (rotary_switch_off) {
 				rotary_switch_off = false;
-				update_state_for_ok(profile);
+				update_state_for_ok();
 			}
 		}
 	}
@@ -684,31 +868,61 @@ void check_switch_rotary_encoder(const Profile_t* profile)
 	}
 }
 
-void check_switch_cancel()
+// check SW2 (left switch with green LED)
+void check_switch_2()
 {
-	static uint8_t cancel_switch_counter = 0;
-	static bool switch_1_off = true;
+	static uint8_t switch_counter = 0;
+	static bool switch_off = true;
 
-	bool sw_1_active = (SWITCH_3_READ & (1<<SWITCH_3_PIN)) == 0;	// low active
-	if (sw_1_active) {
-		if (cancel_switch_counter < 2) {
-			cancel_switch_counter++;
+	bool sw_active = (SWITCH_2_READ & (1<<SWITCH_2_PIN)) == 0;	// low active
+	if (sw_active) {
+		if (switch_counter < 2) {
+			switch_counter++;
+		}
+		else
+		{
+			// ok switch pressed
+			if (switch_off) {
+				switch_off = false;
+				update_state_for_ok();
+			}
+		}
+	}
+	else
+	{
+		if (switch_counter == 2) {	// if pressed was recognized
+			switch_off = true;
+		}
+		switch_counter = 0;
+	}
+}
+
+// check SW2 (right switch with red LED)
+void check_switch_3()
+{
+	static uint8_t switch_counter = 0;
+	static bool switch_off = true;
+
+	bool sw_active = (SWITCH_3_READ & (1<<SWITCH_3_PIN)) == 0;	// low active
+	if (sw_active) {
+		if (switch_counter < 2) {
+			switch_counter++;
 		}
 		else
 		{
 			// cancel switch pressed
-			if (switch_1_off) {
-				switch_1_off = false;
+			if (switch_off) {
+				switch_off = false;
 				update_state_for_cancel();
 			}
 		}
 	}
 	else
 	{
-		if (cancel_switch_counter == 2) {	// if pressed was recognized
-			switch_1_off = true;
+		if (switch_counter == 2) {	// if pressed was recognized
+			switch_off = true;
 		}
-		cancel_switch_counter = 0;
+		switch_counter = 0;
 	}
 }
 
@@ -732,5 +946,39 @@ void blink_led()
 	else
 	{
 		led_counter++;
+	}
+}
+
+void init_uart()
+{
+	UBRRH = UBRRH_VALUE;
+	UBRRL = UBRRL_VALUE;
+	/* evtl. verkuerzt falls Register aufeinanderfolgen (vgl. Datenblatt)
+	UBRR = UBRR_VALUE;
+	*/
+	#if USE_2X
+	/* U2X-Modus erforderlich */
+	UCSRA |= (1 << U2X);
+	#else
+	/* U2X-Modus nicht erforderlich */
+	UCSRA &= ~(1 << U2X);
+	#endif
+}
+
+void uart_putc(unsigned char c)
+{
+	while (!(UCSRA & (1<<UDRE)))	// wait until tx is ready
+	{
+	}
+
+	UDR = c;						// send the character
+}
+
+void uart_puts (char *s)
+{
+	while (*s)
+	{
+		uart_putc(*s);
+		s++;
 	}
 }

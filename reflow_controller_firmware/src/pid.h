@@ -9,7 +9,7 @@
 
 #include "stdint.h"
 
-#define SCALING_FACTOR  128
+#define SCALING_FACTOR  10
 
 typedef struct PID_DATA {
 	int16_t lastProcessValue;

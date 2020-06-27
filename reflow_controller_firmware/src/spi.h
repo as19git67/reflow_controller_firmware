@@ -10,6 +10,6 @@
 #define SPI_H_
 
 void spi_master_init(void);
-
+uint8_t spi_master_transmit(uint8_t data);
 
 #endif /* SPI_H_ */
