@@ -386,6 +386,7 @@ void goto_stage_soak()
 	seconds_duration = p_selected_profile->soakDuration;
 	target_temp = p_selected_profile->soakTemp;
 	pid_init(PID_KP_SOAK, PID_KI_SOAK, PID_KD_SOAK, &pid);
+	pid_reset_integrator(&pid);
 	pid_sample_ticks_count = 0;
 }
 
@@ -396,6 +397,7 @@ void goto_stage_reflow()
 	target_temp = p_selected_profile->peakTemp;
 	seconds_duration = (target_temp - p_selected_profile->soakTemp) / p_selected_profile->rampUpRate + p_selected_profile->peakDuration;
 	pid_init(PID_KP_REFLOW, PID_KI_REFLOW, PID_KD_REFLOW, &pid);
+	pid_reset_integrator(&pid);
 	pid_sample_ticks_count = 0;
 }
 

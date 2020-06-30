@@ -28,7 +28,7 @@
 // ***** PID PARAMETERS *****
 // ***** PRE-HEAT STAGE *****
 #define PID_KP_PREHEAT 1250
-#define PID_KI_PREHEAT 2.5
+#define PID_KI_PREHEAT 0.5
 //#define PID_KP_PREHEAT 0.02
 //#define PID_KI_PREHEAT 50
 #define PID_KD_PREHEAT 0
