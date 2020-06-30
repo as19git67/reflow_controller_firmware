@@ -20,43 +20,45 @@ void pid_init(int16_t p_factor, int16_t i_factor, int16_t d_factor, struct PID_D
 	pid->I_Factor = i_factor;
 	pid->D_Factor = d_factor;
 	// Limits to avoid overflow
-	pid->maxError = MAX_INT / (pid->P_Factor + 1);
+	pid->maxError = MAX_LONG / (pid->P_Factor + 1);
+//	pid->maxError = MAX_INT;
 	pid->maxSumError = MAX_I_TERM / (pid->I_Factor + 1);
+//	pid->maxSumError = MAX_I_TERM;
 }
 
 
 int16_t pid_controller(int16_t setPoint, int16_t processValue, struct PID_DATA *pid_st)
 {
-	int16_t error, p_term, d_term;
+	int32_t error, p_term, d_term;
 	int32_t i_term, ret, temp;
 
 	error = setPoint - processValue;
 
 	// Calculate Pterm and limit error overflow
 	if (error > pid_st->maxError){
-		p_term = MAX_INT;
+		error = pid_st->maxError;
 	}
 	else if (error < -pid_st->maxError){
-		p_term = -MAX_INT;
+		error = -pid_st->maxError;
 	}
-	else{
-		p_term = pid_st->P_Factor * error;
+	p_term = pid_st->P_Factor * error;
+
+	// Calculate Iterm
+	temp = pid_st->sumError + error;
+	
+	// limit integral runaway
+	if (temp > pid_st->maxSumError)
+	{
+		temp = pid_st->maxSumError;
+	}
+	else if (temp < -pid_st->maxSumError)
+	{
+		temp = -pid_st->maxSumError;
 	}
 
-	// Calculate Iterm and limit integral runaway
-	temp = pid_st->sumError + error;
-	if(temp > pid_st->maxSumError){
-		i_term = MAX_I_TERM;
-		pid_st->sumError = pid_st->maxSumError;
-	}
-	else if(temp < -pid_st->maxSumError){
-		i_term = -MAX_I_TERM;
-		pid_st->sumError = -pid_st->maxSumError;
-	}
-	else{
-		pid_st->sumError = temp;
-		i_term = pid_st->I_Factor * pid_st->sumError;
-	}
+	pid_st->sumError = temp;
+	i_term = pid_st->sumError;
+	i_term = i_term * pid_st->I_Factor;
 
 	// Calculate Dterm
 	d_term = pid_st->D_Factor * (pid_st->lastProcessValue - processValue);

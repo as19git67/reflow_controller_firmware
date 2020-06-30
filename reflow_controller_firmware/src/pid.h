@@ -17,14 +17,15 @@ typedef struct PID_DATA {
 	int16_t P_Factor;
 	int16_t I_Factor;
 	int16_t D_Factor;
-	int16_t maxError;
+	int32_t maxError;
 	int32_t maxSumError;
 } pidData_t;
 
 // Maximum value of variables
 #define MAX_INT         INT16_MAX
 #define MAX_LONG        INT32_MAX
-#define MAX_I_TERM      (MAX_LONG / 2)
+//#define MAX_I_TERM      (MAX_LONG / 2)
+#define MAX_I_TERM      (MAX_INT / 2)
 
 
 void pid_init(int16_t p_factor, int16_t i_factor, int16_t d_factor, struct PID_DATA *pid);

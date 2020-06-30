@@ -22,23 +22,28 @@
 #define PHASE_A     (ROTARY_ENC_A_READ & 1<<ROTARY_ENC_A_PIN)
 #define PHASE_B     (ROTARY_ENC_B_READ & 1<<ROTARY_ENC_B_PIN)
 
+#define COOLDOWN_FINAL_TEMP	35
+#define MAX_SECONDS_IN_FLOW_TEMP	55
+
 // ***** PID PARAMETERS *****
 // ***** PRE-HEAT STAGE *****
-#define PID_KP_PREHEAT 600
-#define PID_KI_PREHEAT 4
-#define PID_KD_PREHEAT 0.5
+#define PID_KP_PREHEAT 1250
+#define PID_KI_PREHEAT 2.5
+//#define PID_KP_PREHEAT 0.02
+//#define PID_KI_PREHEAT 50
+#define PID_KD_PREHEAT 0
 
 // ***** SOAKING STAGE *****
-#define PID_KP_SOAK 400
-#define PID_KI_SOAK 4
-#define PID_KD_SOAK 150
+#define PID_KP_SOAK PID_KP_PREHEAT
+#define PID_KI_SOAK PID_KI_PREHEAT
+#define PID_KD_SOAK PID_KD_PREHEAT
 
 // ***** REFLOW STAGE *****
-#define PID_KP_REFLOW 800
-#define PID_KI_REFLOW 1
-#define PID_KD_REFLOW 350
+#define PID_KP_REFLOW PID_KP_PREHEAT
+#define PID_KI_REFLOW PID_KI_PREHEAT
+#define PID_KD_REFLOW PID_KD_PREHEAT
 
-#define PID_SAMPLE_TIME_MS 2000
+#define PID_SAMPLE_TIME_MS 1000
 
 #define STATE_START				0
 #define STATE_PROFILE_SELECTED	1
@@ -59,6 +64,7 @@
 #define MAX_TEMP_READING_ERRORS 5
 
 typedef struct profileValues_s {
+	int16_t flowTemp;
 	int16_t preheatTemp;
 	int16_t preheatMaxDuration;
 	int16_t soakTemp;
@@ -75,7 +81,14 @@ enum ERROR_REASONS
 	user_canceled,
 	temp_measurement_failure,
 	temp_low_after_duration
-}; 
+};
+
+enum CLI_STATES
+{
+	cli_idle,
+};
+
+#define UART_MAXSTRLEN 20
 
 void tmr_init(void);
 void init_state(void);
