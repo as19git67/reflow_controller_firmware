@@ -34,6 +34,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <avr/pgmspace.h>
+#include <avr/wdt.h>
 
 #include "main.h"
 #include "spi.h"
@@ -65,7 +66,7 @@ const char profile_name_4[] PROGMEM = "Toast";
 PGM_P const profile_names[] PROGMEM = { profile_name_0, profile_name_1, profile_name_2, profile_name_3, profile_name_4 };
 
 
-const Profile_t profile_0 = { .flowTemp = 217, .preheatTemp = 135, .preheatMaxDuration = (135 - 20) / 0.5, .soakTemp = 190, .soakDuration = 110, .rampUpRate = 3.0, .peakTemp = 237, .peakDuration = 5, .rampDownRate = 5.0 };
+const Profile_t profile_0 = { .flowTemp = 217, .preheatTemp = 135, .preheatMaxDuration = (135 - 20) / 0.5, .soakTemp = 180, .soakDuration = 110, .rampUpRate = 3.0, .peakTemp = 240, .peakDuration = 10, .rampDownRate = 5.0 };
 const Profile_t profile_1 = { .flowTemp = 183, .preheatTemp = 125, .preheatMaxDuration = (125 - 20) / 0.5, .soakTemp = 140, .soakDuration = 110, .rampUpRate = 3.0, .peakTemp = 230, .peakDuration = 20, .rampDownRate = 5.0 };
 const Profile_t profile_2 = { .flowTemp = 180, .preheatTemp = 190, .preheatMaxDuration = (190 - 20) / 0.5, .soakTemp = 200, .soakDuration =  10, .rampUpRate = 5.0, .peakTemp = 240, .peakDuration = 600, .rampDownRate = 3.0 };
 const Profile_t profile_3 = { .flowTemp = 180, .preheatTemp = 25, .preheatMaxDuration = (25 - 20) / 0.1, .soakTemp = 240, .soakDuration =  8*60, .rampUpRate = 5.0, .peakTemp = 240, .peakDuration = 1, .rampDownRate = 3.0 };
@@ -136,8 +137,14 @@ int main (void)
 	
 	init_state();
 	
+	wdt_enable(WDTO_2S);
+
 	while(true) {
 		p_selected_profile = &profiles[selected_profile_idx];
+		
+		if (total_seconds_count > MAX_SECONDS_HEAT) {
+			abort_reflow(overtime);
+		}
 		
 		if (timer_cnt >= 50) // number of ms
 		{
@@ -152,13 +159,11 @@ int main (void)
 			
 			read_temperature();
 
-			if (state == STATE_REFLOW_STARTED || state == STATE_REFLOW_FINISHED || state == STATE_REFLOW_CANCEL_ASK_CONFIRMATION) {
-				for (uint8_t i = 0; i < TEMP_SENSORS_CNT; i++) {
-					if (temp_reading_error_count[i] > MAX_TEMP_READING_ERRORS) {
-						// todo: in case reflow phase is almost finished, finish without temp measurements (switch heater off)
-						abort_reflow(temp_measurement_failure);
-						break;
-					}
+			for (uint8_t i = 0; i < TEMP_SENSORS_CNT; i++) {
+				if (temp_reading_error_count[i] > MAX_TEMP_READING_ERRORS) {
+					// todo: in case reflow phase is almost finished, finish without temp measurements (switch heater off)
+					abort_reflow(temp_measurement_failure);
+					break;
 				}
 			}
 			
@@ -197,6 +202,8 @@ int main (void)
 			uart_str_complete = false;	// start receiving again
 		}
 
+
+		wdt_reset();
 		
 		cli(); // don't allow interrupts
 		// go into idle mode if timer is not 0
@@ -263,34 +270,39 @@ ISR(TIMER0_COMP_vect)
 
 	}
 
-	if (state == STATE_REFLOW_STARTED || state == STATE_REFLOW_CANCEL_ASK_CONFIRMATION) {
-		pid_sample_ticks_count++;
-		if (pid_sample_ticks_count > PID_SAMPLE_TIME_MS) {
-			pid_sample_ticks_count = 0;
-			update_pid();	// calc pid control value and switch heaters on for calc amount of time from period
-		}
-		
-		// do this every tick!
-		// switch heater on / off depending on needed energy
-		if (pid_result <=0) {
-			switch_heater_1(false);
-			switch_heater_2(false);
+	pid_sample_ticks_count++;
+	if (pid_sample_ticks_count > PID_SAMPLE_TIME_MS) {
+		pid_sample_ticks_count = 0;
+		update_pid();	// calc pid control value and switch heaters on for calc amount of time from period
+	}
+	
+	if ((state != STATE_REFLOW_STARTED && state != STATE_REFLOW_CANCEL_ASK_CONFIRMATION) || total_seconds_count > MAX_SECONDS_HEAT)
+	{
+		// set result to 0 to keep heaters off if not refow state or already running too long
+		pid_result = 0;
+	}
+
+	// do this every tick!
+	// switch heater on / off depending on needed energy
+	if (pid_result <=0) {
+		switch_heater_1(false);
+		switch_heater_2(false);
+	}
+	else
+	{
+		// switch heater on, if in the current second there are ticks left
+		if (power_ticks_cnt < pid_result)
+		{
+			switch_heater_1(true);
+			switch_heater_2(true);
 		}
 		else
 		{
-			// switch heater on, if in the current second there are ticks left
-			if (power_ticks_cnt < pid_result)
-			{
-				switch_heater_1(true);
-				switch_heater_2(true);
-			}
-			else
-			{
-				switch_heater_1(false);
-				switch_heater_2(false);
-			}
+			switch_heater_1(false);
+			switch_heater_2(false);
 		}
 	}
+	
 }
 
 ISR(USART_RXC_vect)
@@ -333,7 +345,6 @@ void init_state()
 		temp_reading_error_count[i] = 0;
 	}
 }
-
 
 void abort_reflow(uint8_t reason_code)
 {
@@ -485,6 +496,12 @@ void update_pid()
 			}
 			break;
 		}
+	}
+	else
+	{
+		switch_heater_1(false);
+		switch_heater_2(false);
+		switch_fan(false);
 	}
 }
 
@@ -655,6 +672,14 @@ void update_ui()
 			lcd_gotoxy(0, ++lineIdx);
 			lcd_puts("Benutzerabbruch");
 			break;
+			case max_temp:
+			lcd_gotoxy(0, ++lineIdx);
+			lcd_puts("Max. T überschritten");
+			break;
+			case overtime:
+			lcd_gotoxy(0, ++lineIdx);
+			lcd_puts("Max. Dauer überschritten");
+			break;
 			default:
 			lcd_gotoxy(0, ++lineIdx);
 			lcd_puts("Unbekannter Grund");
@@ -768,9 +793,14 @@ void tmr_init(void)
 	TIMSK |= (1<<OCIE0);
 }
 
-
 void switch_heater_1(bool on)
 {
+	// allow switching on the heater only in these two states and if max time not exceeded
+	if ((state != STATE_REFLOW_STARTED && state != STATE_REFLOW_CANCEL_ASK_CONFIRMATION) || total_seconds_count > MAX_SECONDS_HEAT)
+	{
+		on = false;
+	}
+
 	if (on)
 	{
 		OUT_1_PORT |= (1<<OUT_1_PIN);
@@ -784,6 +814,12 @@ void switch_heater_1(bool on)
 
 void switch_heater_2(bool on)
 {
+	// allow switching on the heater only in these two states and if max time not exceeded
+	if ((state != STATE_REFLOW_STARTED && state != STATE_REFLOW_CANCEL_ASK_CONFIRMATION) || total_seconds_count > MAX_SECONDS_HEAT)
+	{
+		on = false;
+	}
+
 	if (on)
 	{
 		OUT_2_PORT |= (1<<OUT_2_PIN);
@@ -826,14 +862,22 @@ void read_temperature(void)
 	{
 		float t;
 		MAX31855_t max31855 = max31855_read(i);
-		if (max31855.have_error) {
+		if (max31855.have_error)
+		{
 			temp_reading_error_count[i]++;
 			t = temp_measurements[temp_measurements_cnt-2][i];	// duplicate previous reading
-			} else {
+		}
+		else
+		{
 			temp_reading_error_count[i] = 0;	// reset counter if reading was ok
 			t = max31855.temp;
 		}
 		temp_measurements[temp_measurements_cnt-1][i] = t;
+		
+		if (t > MAX_TEMP)
+		{
+			abort_reflow(max_temp);
+		}
 	}
 }
 
