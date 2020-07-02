@@ -142,7 +142,7 @@ int main (void)
 	while(true) {
 		p_selected_profile = &profiles[selected_profile_idx];
 		
-		if (total_seconds_count > MAX_SECONDS_HEAT) {
+		if ((state == STATE_REFLOW_STARTED || state == STATE_REFLOW_CANCEL_ASK_CONFIRMATION) && total_seconds_count > MAX_SECONDS_HEAT) {
 			abort_reflow(overtime);
 		}
 		
@@ -278,7 +278,7 @@ ISR(TIMER0_COMP_vect)
 	
 	if ((state != STATE_REFLOW_STARTED && state != STATE_REFLOW_CANCEL_ASK_CONFIRMATION) || total_seconds_count > MAX_SECONDS_HEAT)
 	{
-		// set result to 0 to keep heaters off if not refow state or already running too long
+		// set result to 0 to keep heaters off if not reflow state or already running too long
 		pid_result = 0;
 	}
 
@@ -362,7 +362,7 @@ void abort_reflow(uint8_t reason_code)
 	switch_heater_2(false);
 	switch_fan(true);
 	pid_result = 0;
-	target_temp = COOLDOWN_FINAL_TEMP;
+	target_temp = 0;
 }
 
 void goto_stage_preheat()
@@ -492,6 +492,7 @@ void update_pid()
 				switch_heater_1(false);
 				switch_heater_2(false);
 				switch_fan(false);
+				target_temp = 0;
 				state = STATE_REFLOW_FINISHED;
 			}
 			break;
