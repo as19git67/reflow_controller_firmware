@@ -104,6 +104,7 @@ void check_switch_2(void);
 void check_switch_3(void);
 void check_switch_rotary_encoder(void);
 void blink_led(void);
+void blink_alert(void);
 void read_temperature(void);
 
 void update_pid(void);
@@ -116,6 +117,7 @@ void switch_heater_2(bool on);
 void switch_fan(bool on);
 
 void abort_reflow(uint8_t reason_code);
+void goto_state_start(void);
 void goto_stage_preheat(void);
 void goto_stage_soak(void);
 void goto_stage_reflow(void);

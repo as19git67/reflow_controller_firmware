@@ -156,6 +156,7 @@ int main (void)
 			check_switch_3();
 			
 			blink_led();
+			blink_alert();
 			
 			read_temperature();
 
@@ -493,7 +494,10 @@ void update_pid()
 				switch_heater_2(false);
 				switch_fan(false);
 				target_temp = 0;
-				state = STATE_REFLOW_FINISHED;
+				if (state == STATE_REFLOW_STARTED || state == STATE_REFLOW_CANCEL_ASK_CONFIRMATION) 
+				{
+					state = STATE_REFLOW_FINISHED;					
+				}
 			}
 			break;
 		}
@@ -531,13 +535,6 @@ void update_ui()
 		last_state = state;
 	}
 	
-	if (reflow_abort_reason == no_error) {
-		LED_SWITCH_3_PORT &= ~(1<<LED_SWITCH_3_PIN);	// switch red led off
-	}
-	else
-	{
-		LED_SWITCH_3_PORT |= (1<<LED_SWITCH_3_PIN);	// switch red led on
-	}
 	if (heater1_on || heater2_on) {
 		LED_SWITCH_2_PORT |= (1<<LED_SWITCH_2_PIN);	// switch green led on
 	}
@@ -655,7 +652,7 @@ void update_ui()
 			for (uint8_t i = 0; i < TEMP_SENSORS_CNT; i++) {
 				if (temp_reading_error_count[i] > MAX_TEMP_READING_ERRORS) {
 					lcd_gotoxy(0, lineIdx);
-					snprintf(line, char_per_line, "Fehler Temp. Sensor %d", i+1);
+					snprintf(line, char_per_line, "Fehler Temp. Sens %d", i+1);
 					lcd_puts(line);
 					lineIdx++;
 				}
@@ -691,6 +688,15 @@ void update_ui()
 	}
 }
 
+void goto_state_start()
+{
+	state = STATE_START;
+	pid_result = 0;
+	switch_heater_1(false);
+	switch_heater_2(false);
+	switch_fan(false);
+}
+
 void update_state_for_ok()
 {
 	switch(state) {
@@ -708,18 +714,13 @@ void update_state_for_ok()
 		abort_reflow(user_canceled);
 		break;
 		case STATE_REFLOW_CANCELED:
-		state = STATE_START;
-		reflow_abort_reason = no_error;
+		goto_state_start();
 		break;
 		case STATE_REFLOW_FINISHED:
-		abort_reflow(no_error);
-		state = STATE_START;
-		switch_fan(false);
+		goto_state_start();
 		break;
 		case STATE_REFLOW_ERROR:
-		abort_reflow(no_error);
-		state = STATE_START;
-		switch_fan(false);
+		goto_state_start();
 		break;
 	}
 }
@@ -1062,22 +1063,49 @@ void blink_led()
 	}
 }
 
+void blink_alert()
+{
+	static 	uint8_t led_counter = 0;
+	static bool on = true;
+
+	if (reflow_abort_reason == no_error || reflow_abort_reason == user_canceled)
+	{
+		LED_SWITCH_3_PORT &= ~(1<<LED_SWITCH_3_PIN);
+	}
+	else
+	{
+		if (led_counter >= 10) {
+			led_counter = 0;
+			if (on) {
+				LED_SWITCH_3_PORT &= ~(1<<LED_SWITCH_3_PIN);
+				on = false;
+			}
+			else
+			{
+				LED_SWITCH_3_PORT |= (1<<LED_SWITCH_3_PIN);
+				on = true;
+			}
+		}
+		else
+		{
+			led_counter++;
+		}
+	}
+}
+
 void init_uart()
 {
-	UCSRB |= (1 << RXEN) | (1 << TXEN) | (1 << RXCIE);        // UART TX einschalten
-	//UCSRB |= (1 << RXEN) | (1 << TXEN);        // UART TX einschalten
+	UCSRB |= (1 << RXEN) | (1 << TXEN) | (1 << RXCIE);
 	UCSRC |= (3 << UCSZ0);
 	
 	UBRRH = UBRRH_VALUE;
 	UBRRL = UBRRL_VALUE;
-	/* evtl. verkuerzt falls Register aufeinanderfolgen (vgl. Datenblatt)
-	UBRR = UBRR_VALUE;
-	*/
+
 	#if USE_2X
-	/* U2X-Modus erforderlich */
+	/* U2X-Modus */
 	UCSRA |= (1 << U2X);
 	#else
-	/* U2X-Modus nicht erforderlich */
+	/* no U2X-Modus */
 	UCSRA &= ~(1 << U2X);
 	#endif
 }
