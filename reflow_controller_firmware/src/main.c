@@ -658,7 +658,8 @@ void update_ui()
 				}
 			}
 			break;
-			case temp_low_after_duration:
+			case 
+:
 			lcd_gotoxy(0, ++lineIdx);
 			lcd_puts("T nicht erreicht");
 			break;
