@@ -55,15 +55,16 @@ bool heater1_on;
 bool heater2_on;
 bool fan_on;
 
-#define PROFILE_CNT 5
+#define PROFILE_CNT 6
 
 const char profile_name_0[] PROGMEM = "Bleifrei";
 const char profile_name_1[] PROGMEM = "Bleihaltig";
 const char profile_name_2[] PROGMEM = "Pizza";
 const char profile_name_3[] PROGMEM = "Test";
 const char profile_name_4[] PROGMEM = "Toast";
+const char profile_name_5[] PROGMEM = "Nachlöten";
 
-PGM_P const profile_names[] PROGMEM = { profile_name_0, profile_name_1, profile_name_2, profile_name_3, profile_name_4 };
+PGM_P const profile_names[] PROGMEM = { profile_name_0, profile_name_1, profile_name_2, profile_name_3, profile_name_4, profile_name_5 };
 
 
 const Profile_t profile_0 = { .flowTemp = 217, .preheatTemp = 135, .preheatMaxDuration = (135 - 20) / 0.5, .soakTemp = 180, .soakDuration = 110, .rampUpRate = 3.0, .peakTemp = 240, .peakDuration = 10, .rampDownRate = 5.0 };
@@ -71,6 +72,8 @@ const Profile_t profile_1 = { .flowTemp = 183, .preheatTemp = 125, .preheatMaxDu
 const Profile_t profile_2 = { .flowTemp = 180, .preheatTemp = 190, .preheatMaxDuration = (190 - 20) / 0.5, .soakTemp = 200, .soakDuration =  10, .rampUpRate = 5.0, .peakTemp = 240, .peakDuration = 600, .rampDownRate = 3.0 };
 const Profile_t profile_3 = { .flowTemp = 180, .preheatTemp = 25, .preheatMaxDuration = (25 - 20) / 0.1, .soakTemp = 240, .soakDuration =  8*60, .rampUpRate = 5.0, .peakTemp = 240, .peakDuration = 1, .rampDownRate = 3.0 };
 const Profile_t profile_4 = { .flowTemp = 180, .preheatTemp = 175, .preheatMaxDuration = (175 - 20) / 0.5, .soakTemp = 180, .soakDuration =  10, .rampUpRate = 5.0, .peakTemp = 180, .peakDuration = 360, .rampDownRate = 3.0 };
+// rework with SnPb solder on boards already assembled lead-free: peak must stay well below 217 degrees (SAC305 melting point)
+const Profile_t profile_5 = { .flowTemp = 183, .preheatTemp = 125, .preheatMaxDuration = (125 - 20) / 0.5, .soakTemp = 150, .soakDuration =  90, .rampUpRate = 3.0, .peakTemp = 205, .peakDuration = 15, .rampDownRate = 5.0 };
 
 const Profile_t* p_selected_profile;
 
@@ -117,7 +120,7 @@ char uart_string[UART_MAXSTRLEN + 1] = "";
 
 int main (void)
 {
-	const Profile_t profiles[] = { profile_0, profile_1, profile_2, profile_3, profile_4 };
+	const Profile_t profiles[] = { profile_0, profile_1, profile_2, profile_3, profile_4, profile_5 };
 
 	timer_cnt = 0;
 	
@@ -658,8 +661,7 @@ void update_ui()
 				}
 			}
 			break;
-			case 
-:
+			case temp_low_after_duration:
 			lcd_gotoxy(0, ++lineIdx);
 			lcd_puts("T nicht erreicht");
 			break;
