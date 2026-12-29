@@ -55,15 +55,16 @@ bool heater1_on;
 bool heater2_on;
 bool fan_on;
 
-#define PROFILE_CNT 5
+#define PROFILE_CNT 6
 
 const char profile_name_0[] PROGMEM = "Bleifrei";
 const char profile_name_1[] PROGMEM = "Bleihaltig";
 const char profile_name_2[] PROGMEM = "Pizza";
 const char profile_name_3[] PROGMEM = "Test";
 const char profile_name_4[] PROGMEM = "Toast";
+const char profile_name_5[] PROGMEM = "Nachlöten";
 
-PGM_P const profile_names[] PROGMEM = { profile_name_0, profile_name_1, profile_name_2, profile_name_3, profile_name_4 };
+PGM_P const profile_names[] PROGMEM = { profile_name_0, profile_name_1, profile_name_2, profile_name_3, profile_name_4, profile_name_5 };
 
 
 const Profile_t profile_0 = { .flowTemp = 217, .preheatTemp = 135, .preheatMaxDuration = (135 - 20) / 0.5, .soakTemp = 180, .soakDuration = 110, .rampUpRate = 3.0, .peakTemp = 240, .peakDuration = 10, .rampDownRate = 5.0 };
@@ -71,6 +72,8 @@ const Profile_t profile_1 = { .flowTemp = 183, .preheatTemp = 125, .preheatMaxDu
 const Profile_t profile_2 = { .flowTemp = 180, .preheatTemp = 190, .preheatMaxDuration = (190 - 20) / 0.5, .soakTemp = 200, .soakDuration =  10, .rampUpRate = 5.0, .peakTemp = 240, .peakDuration = 600, .rampDownRate = 3.0 };
 const Profile_t profile_3 = { .flowTemp = 180, .preheatTemp = 25, .preheatMaxDuration = (25 - 20) / 0.1, .soakTemp = 240, .soakDuration =  8*60, .rampUpRate = 5.0, .peakTemp = 240, .peakDuration = 1, .rampDownRate = 3.0 };
 const Profile_t profile_4 = { .flowTemp = 180, .preheatTemp = 175, .preheatMaxDuration = (175 - 20) / 0.5, .soakTemp = 180, .soakDuration =  10, .rampUpRate = 5.0, .peakTemp = 180, .peakDuration = 360, .rampDownRate = 3.0 };
+// rework with SnPb solder on boards already assembled lead-free: peak must stay well below 217 degrees (SAC305 melting point)
+const Profile_t profile_5 = { .flowTemp = 183, .preheatTemp = 125, .preheatMaxDuration = (125 - 20) / 0.5, .soakTemp = 150, .soakDuration =  90, .rampUpRate = 3.0, .peakTemp = 205, .peakDuration = 15, .rampDownRate = 5.0 };
 
 const Profile_t* p_selected_profile;
 
@@ -101,6 +104,7 @@ static uint16_t total_seconds_count = 0;
 static uint16_t reflow_stage_seconds_count = 0;
 static uint16_t seconds_duration = 0;
 static uint8_t seconds_over_flow = 0;
+static uint16_t last_seconds_at_peak = 0;	// total seconds when peak temperature window was last seen (or reflow stage was entered)
 
 float temp_measurements[TEMP_MEASUREMENTS][TEMP_SENSORS_CNT];
 uint8_t temp_measurements_cnt = 0;
@@ -117,7 +121,7 @@ char uart_string[UART_MAXSTRLEN + 1] = "";
 
 int main (void)
 {
-	const Profile_t profiles[] = { profile_0, profile_1, profile_2, profile_3, profile_4 };
+	const Profile_t profiles[] = { profile_0, profile_1, profile_2, profile_3, profile_4, profile_5 };
 
 	timer_cnt = 0;
 	
@@ -187,6 +191,7 @@ int main (void)
 						uint8_t idx = atoi(s);
 						if (idx > 0 && idx <= PROFILE_CNT) {
 							selected_profile_idx = idx - 1;
+							p_selected_profile = &profiles[selected_profile_idx];	// used by goto_stage_preheat
 							goto_stage_preheat();
 						}
 					}
@@ -368,6 +373,7 @@ void abort_reflow(uint8_t reason_code)
 
 void goto_stage_preheat()
 {
+	reflow_abort_reason = no_error;	// forget error of previous run
 	state = STATE_REFLOW_STARTED;
 
 	ticks_count = 0;
@@ -406,6 +412,7 @@ void goto_stage_reflow()
 {
 	reflow_stage = REFLOW_STAGE_REFLOW;
 	reflow_stage_seconds_count = 0;
+	last_seconds_at_peak = total_seconds_count;
 	target_temp = p_selected_profile->peakTemp;
 	seconds_duration = (target_temp - p_selected_profile->soakTemp) / p_selected_profile->rampUpRate + p_selected_profile->peakDuration;
 	pid_init(PID_KP_REFLOW, PID_KI_REFLOW, PID_KD_REFLOW, &pid);
@@ -445,6 +452,11 @@ void update_pid()
 		
 		pid_result = pid_controller(target_temp, temperature, &pid);
 
+		// don't evaluate the heating stages if no reflow is running
+		if (state != STATE_REFLOW_STARTED && state != STATE_REFLOW_CANCEL_ASK_CONFIRMATION && reflow_stage != REFLOW_STAGE_COOLDOWN) {
+			return;
+		}
+
 		switch(reflow_stage) {
 			case REFLOW_STAGE_PREHEAT:
 			if (temperature >= (p_selected_profile->preheatTemp)) {
@@ -456,6 +468,11 @@ void update_pid()
 			// todo if temp not reached in time: error -> stop process
 			break;
 			case REFLOW_STAGE_SOAK:
+			if (temperature < p_selected_profile->preheatTemp / 2) {
+				// was already at preheatTemp => sensors can't be right
+				abort_reflow(temp_implausible);
+				break;
+			}
 			if (reflow_stage_seconds_count > p_selected_profile->soakDuration && temperature >= (p_selected_profile->soakTemp-3))
 			{
 				goto_stage_reflow();
@@ -468,7 +485,18 @@ void update_pid()
 			}
 			break;
 			case REFLOW_STAGE_REFLOW:
-			// todo: check for overtime
+			if (temperature < p_selected_profile->soakTemp / 2) {
+				// was already at soakTemp => sensors can't be right
+				abort_reflow(temp_implausible);
+				break;
+			}
+			if (temperature >= p_selected_profile->peakTemp - 7) {
+				last_seconds_at_peak = total_seconds_count;
+			}
+			else if (total_seconds_count - last_seconds_at_peak > MAX_SECONDS_BELOW_PEAK) {
+				abort_reflow(temp_low_after_duration);
+				break;
+			}
 			if (temperature < p_selected_profile->flowTemp) {
 				seconds_over_flow = 0;
 			}
@@ -658,8 +686,7 @@ void update_ui()
 				}
 			}
 			break;
-			case 
-:
+			case temp_low_after_duration:
 			lcd_gotoxy(0, ++lineIdx);
 			lcd_puts("T nicht erreicht");
 			break;
@@ -674,6 +701,10 @@ void update_ui()
 			case max_temp:
 			lcd_gotoxy(0, ++lineIdx);
 			lcd_puts("Max. T überschritten");
+			break;
+			case temp_implausible:
+			lcd_gotoxy(0, ++lineIdx);
+			lcd_puts("T unplausibel");
 			break;
 			case overtime:
 			lcd_gotoxy(0, ++lineIdx);
@@ -691,6 +722,7 @@ void update_ui()
 
 void goto_state_start()
 {
+	reflow_abort_reason = no_error;
 	state = STATE_START;
 	pid_result = 0;
 	switch_heater_1(false);

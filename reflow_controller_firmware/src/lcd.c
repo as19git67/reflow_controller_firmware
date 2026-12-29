@@ -202,8 +202,9 @@ void lcd_set_contrast(uint8_t contrast)
 	lcd_command(commandSequence, sizeof(commandSequence));
 }
 
-void lcd_putc(char c)
+void lcd_putc(char ch)
 {
+	uint8_t c = (uint8_t)ch;	// char may be signed, umlauts would then be < ' '
 	switch (c) {
 		case '\b':
 		// backspace
@@ -234,9 +235,9 @@ void lcd_putc(char c)
 		if( (cursorPosition.x >= DISPLAY_WIDTH-sizeof(FONT[0])) || (c < ' ') ) break;
 		// mapping char
 		c -= ' ';
-		char first_special = pgm_read_byte(&special_char[0][1]);
+		uint8_t first_special = pgm_read_byte(&special_char[0][1]);
 		if (c >= first_special) {
-			char temp = c;
+			uint8_t temp = c;
 			c = 0xff;
 			for (uint8_t i=0; pgm_read_byte(&special_char[i][1]) != 0xff; i++) {
 				if ( pgm_read_byte(&special_char[i][0])-' ' == temp ) {
