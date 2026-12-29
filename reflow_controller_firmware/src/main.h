@@ -25,6 +25,8 @@
 #define COOLDOWN_FINAL_TEMP	35
 #define MAX_SECONDS_IN_FLOW_TEMP	55
 #define MAX_TEMP 250
+// max time in seconds in the reflow stage below the peak temperature window before aborting
+#define MAX_SECONDS_BELOW_PEAK	240
 
 // max time in seconds the heater can be on before aborting
 #define MAX_SECONDS_HEAT	(20*60)
@@ -86,7 +88,8 @@ enum ERROR_REASONS
 	temp_measurement_failure,
 	temp_low_after_duration,
 	overtime,
-	max_temp
+	max_temp,
+	temp_implausible
 };
 
 enum CLI_STATES

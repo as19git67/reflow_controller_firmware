@@ -43,9 +43,11 @@ MAX31855_t max31855_read(uint8_t channel)
 
 	uint16_t t = ((data[0]<<8) | (data[1]));
 	
+	// all bits 0 means that the chip doesn't answer (would otherwise be taken as valid 0 degrees)
+	bool no_answer = (data[0] | data[1] | data[2] | data[3]) == 0;
 
 	// error bit set?
-	if((t & 0x1) != 0){
+	if((t & 0x1) != 0 || no_answer){
 		max31855.have_error = true;
 	} else {
 		max31855.have_error = false;
