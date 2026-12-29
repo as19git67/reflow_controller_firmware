@@ -14,6 +14,9 @@ make
 
 Das Ergebnis ist `build/reflow_controller_firmware.hex`.
 
+GitHub Actions baut die Datei ebenfalls bei jedem Pull Request und jedem Push auf `main`. Sie liegt als Artefakt
+`reflow_controller_firmware` (Zip) beim jeweiligen Lauf unter „Actions“.
+
 ## Flashen
 
 Über JTAG mit [avrdude](https://github.com/avrdudes/avrdude) und einem JTAGICE3.
