@@ -37,3 +37,8 @@ damit das bleifreie Lot (Schmelzpunkt etwa 217 °C) fest bleibt. Die Werte sind 
 erst mit einer Schrottplatine fahren und die serielle Ausgabe (9600 Baud) mitschreiben. Kein Fühler sollte über 212 °C kommen.
 
 Spalten der seriellen Ausgabe, eine Zeile je Sekunde: Sekunden, Sollwert, Fühler 1, Fühler 2, Stellwert (ab 1000 volle Leistung).
+
+## Start über die serielle Schnittstelle
+
+`start1` bis `start6` starten ein Profil, `stop` bricht ab:
+1 Bleifrei, 2 Bleihaltig, 3 Nachlöten, 4 Pizza, 5 Test, 6 Toast.
